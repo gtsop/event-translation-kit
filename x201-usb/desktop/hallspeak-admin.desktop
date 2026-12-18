@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Hallspeak Admin
+Comment=Open the Hallspeak admin UI in Firefox
+Exec=/opt/hallspeak/scripts/open-admin.sh
+Icon=web-browser
+Terminal=false
+Categories=Network;WebBrowser;
+StartupNotify=true

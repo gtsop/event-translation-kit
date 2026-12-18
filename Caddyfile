@@ -1,0 +1,6 @@
+# Local HTTPS front for Hallspeak (mic access requires HTTPS).
+
+localhost, 127.0.0.1, 192.168.1.193 {
+	tls internal
+	reverse_proxy 127.0.0.1:3000
+}

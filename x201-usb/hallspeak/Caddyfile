@@ -1,0 +1,12 @@
+# HTTPS for mic access. Trust Caddy's local CA once per browser/device.
+# Guests: https://hallspeak.local  or  https://<LAN-IP>
+
+{
+	# Quiet local CA prompts inside the appliance
+	local_certs
+}
+
+hallspeak.local, localhost, :443 {
+	tls internal
+	reverse_proxy 127.0.0.1:3000
+}

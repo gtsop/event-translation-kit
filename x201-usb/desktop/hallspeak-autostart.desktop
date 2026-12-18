@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Hallspeak Admin (autostart)
+Comment=Wait for the local server, then open the admin UI
+Exec=/opt/hallspeak/scripts/open-admin.sh
+Icon=web-browser
+Terminal=false
+X-GNOME-Autostart-enabled=true
+Hidden=false

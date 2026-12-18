@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch default route changes for Hallspeak PUBLIC_ADDRESS
+
+[Path]
+PathModified=/proc/net/route
+Unit=hallspeak-address-refresh.service
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,16 @@
+[Unit]
+Description=Hallspeak simultaneous-interpretation appliance
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/hallspeak
+ExecStart=/opt/hallspeak/scripts/start-hallspeak.sh
+ExecStop=/usr/bin/docker compose -f /opt/hallspeak/compose.yaml --env-file /opt/hallspeak/.env down
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

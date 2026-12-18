@@ -1,0 +1,30 @@
+# Hallspeak USB appliance for ThinkPad X201 (amd64).
+# Host networking: mediasoup ICE works without Docker bridge NAT.
+
+services:
+  hallspeak:
+    image: ghcr.io/simon-vajda/hallspeak:${HALLSPEAK_VERSION:-0.16.1}
+    container_name: hallspeak
+    restart: unless-stopped
+    network_mode: host
+    env_file: .env
+    environment:
+      PUBLIC_ADDRESS: ${PUBLIC_ADDRESS:?}
+    volumes:
+      - ${HALLSPEAK_DATA_DIR:-./data}:/data
+
+  caddy:
+    image: caddy:2
+    container_name: hallspeak-caddy
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - hallspeak
+
+volumes:
+  caddy_data:
+  caddy_config:

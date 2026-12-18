@@ -1,0 +1,21 @@
+# Caddy config for the Hallspeak field kit (/opt/hallspeak/Caddyfile).
+#
+# - Port 443 serves HTTPS for Admin login (__Host- cookie) and Speaker Studio (mic).
+# - Port 80 proxies directly to Hallspeak without redirecting to HTTPS, so guest phones
+#   can open http://10.10.10.10/events/<PIN> with zero self-signed certificate warnings.
+# - If you configure a real Let's Encrypt cert via DNS-01 (see setup/README.md), add a
+#   site block for your domain pointing `tls /opt/hallspeak/certs/fullchain.pem /opt/hallspeak/certs/privkey.pem`.
+
+{
+	auto_https disable_redirects
+	local_certs
+}
+
+https://hallspeak.lan, https://10.10.10.10, https://localhost, https://127.0.0.1 {
+	tls internal
+	reverse_proxy 127.0.0.1:3000
+}
+
+http://hallspeak.lan, http://10.10.10.10, http://localhost, http://127.0.0.1 {
+	reverse_proxy 127.0.0.1:3000
+}

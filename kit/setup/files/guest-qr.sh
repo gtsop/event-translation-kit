@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Simple desktop helper: asks for the Event PIN and creates a guest QR code
+# using plain HTTP (http://10.10.10.10/events/<PIN>) so phones get no TLS warning.
+set -euo pipefail
+
+ENV_FILE="${HALLSPEAK_ENV_FILE:-/opt/hallspeak/.env}"
+SERVER_IP="$(awk -F= '/^PUBLIC_ADDRESS=/{print $2; exit}' "${ENV_FILE}" 2>/dev/null || echo "10.10.10.10")"
+SERVER_IP="${SERVER_IP:-10.10.10.10}"
+
+PIN="$(zenity --entry \
+  --title="Create Guest QR Code" \
+  --text="Enter the Event PIN shown in Hallspeak (digits only):" \
+  --entry-text="" 2>/dev/null || true)"
+
+# Strip spaces or hyphens (e.g. "900 272" -> "900272")
+PIN="${PIN//[[:space:]-]/}"
+
+if [[ -z "${PIN}" ]]; then
+  exit 0
+fi
+
+if [[ ! "${PIN}" =~ ^[0-9]{4,12}$ ]]; then
+  zenity --error --title="Invalid PIN" --text="Please enter only the digits of the Event PIN." 2>/dev/null || true
+  exit 1
+fi
+
+OUT_DIR="${HOME}/Desktop"
+mkdir -p "${OUT_DIR}"
+OUT_FILE="${OUT_DIR}/Guest-QR-${PIN}.png"
+URL="http://${SERVER_IP}/events/${PIN}"
+
+qrencode -s 14 -m 4 -o "${OUT_FILE}" "${URL}"
+xdg-open "${OUT_FILE}" >/dev/null 2>&1 &

@@ -1,0 +1,8 @@
+[Unit]
+Description=Refresh Hallspeak PUBLIC_ADDRESS after network change
+After=hallspeak.service docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/hallspeak/scripts/start-hallspeak.sh

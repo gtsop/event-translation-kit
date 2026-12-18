@@ -1,0 +1,25 @@
+# Local test overlay: host networking for WebRTC + HTTPS via Caddy.
+# Docker bridge NAT breaks mediasoup ICE on this machine (no ICE → channel dropped).
+
+services:
+  hallspeak:
+    network_mode: host
+    # host mode ignores ports:/networks; RTC binds on the host directly.
+    ports: !reset []
+
+  caddy:
+    image: caddy:2
+    container_name: hallspeak-caddy
+    restart: unless-stopped
+    network_mode: host
+    ports: !reset []
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - hallspeak
+
+volumes:
+  caddy_data:
+  caddy_config:

@@ -1,4 +1,4 @@
-# Hallspeak USB appliance for ThinkPad X201 (amd64).
+# Hallspeak server stack for ThinkPad X201 (amd64).
 # Host networking: mediasoup ICE works without Docker bridge NAT.
 
 services:

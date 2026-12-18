@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Turn a fresh Ubuntu/Xubuntu amd64 install on a USB stick into a Hallspeak
-# admin laptop for the ThinkPad X201: desktop GUI + local Hallspeak server.
+# Turn a fresh Ubuntu/Xubuntu amd64 SSD install on the ThinkPad X201 into a
+# Hallspeak admin laptop + local server: desktop GUI + Docker Compose stack.
 set -euo pipefail
 
 if [[ "${EUID}" -ne 0 ]]; then
@@ -159,5 +159,5 @@ Installed as an admin laptop + Hallspeak server.
 
   Wipe for a fresh hall:  sudo ${APP_DIR}/scripts/wipe-event-data.sh
 
-Reboot to verify: USB boot → desktop → browser → Hallspeak admin.
+Reboot to verify: SSD boot → desktop → browser → Hallspeak admin.
 EOF

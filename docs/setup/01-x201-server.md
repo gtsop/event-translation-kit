@@ -1,56 +1,44 @@
-# Step 1 — Set up the ThinkPad X201
+# Step 1 — ThinkPad X201
 
-Put the router, switch, and access point aside for now. Set up the **ThinkPad X201** first while it is connected to your normal home or office internet (Ethernet or Wi‑Fi), because it needs internet access once to install Ubuntu packages and pull the Hallspeak and Caddy Docker images.
+Connect the X201 to normal internet (Ethernet or Wi‑Fi) for initial OS package and Docker image downloads.
 
-## 1. Install OS and Hallspeak
+## 1. Install Xubuntu 24.04 LTS
 
-1. Install **Xubuntu 22.04 LTS or 24.04 LTS (64-bit)** onto the X201's internal SSD (or a dedicated USB 3/2 flash drive — see [`x201-usb/`](https://github.com/gtsop/event-translation-kit/tree/master/x201-usb) if booting from USB).
-   - Create a single user account (e.g. `operator`) with a password.
-2. Check the BIOS while booting (`F1` on X201):
-   - Make sure the system date and time are accurate. If the X201 loses the date when unplugged from wall power, **replace the CR2032 CMOS coin battery** under the keyboard/palmrest now — an inaccurate clock on an offline network causes every phone to reject HTTPS certificates.
-3. Boot into Xubuntu, connect to your home/office internet, copy this repository onto the laptop, and run the base installer:
+1. Download Xubuntu 24.04 LTS 64-bit Desktop ([downloads page](https://xubuntu.org/download/) · [direct ISO](https://ubuntu.ipacct.com/xubuntu/24.04/release/xubuntu-24.04.5-desktop-amd64.iso)) and [SHA256SUMS](https://ubuntu.ipacct.com/xubuntu/24.04/release/SHA256SUMS), then verify and write to an installer USB drive (`/dev/sdX`):
    ```sh
-   cd hallspeak/x201-usb
-   sudo ./install.sh
+   sha256sum -c SHA256SUMS --ignore-missing
+   sudo dd if=xubuntu-24.04.5-desktop-amd64.iso of=/dev/sdX bs=4M status=progress oflag=sync
    ```
-   Wait until `docker compose pull` finishes downloading `ghcr.io/simon-vajda/hallspeak` and `caddy:2`.
+2. Boot the X201 from the installer (`F12`), choose the **Desktop** install onto the **internal SSD**, create one user account (e.g. `operator`), and remove the installer drive when prompted at reboot.
+3. Enter BIOS on reboot (`F1`) and check the date/time. If the X201 loses time when unplugged from AC power, replace the **CR2032 CMOS battery** under the palmrest — there is no NTP in the field, and a reset clock breaks TLS.
 
-## 2. Apply the field-kit configuration and lock down the laptop
+## 2. Install Hallspeak and lock down the host
 
-Still connected to the internet (so `apt-get` can install `ufw`, `qrencode`, `zenity`, and `lm-sensors`), run:
+Boot into Xubuntu, connect to the internet, and run both setup scripts:
 
 ```sh
-cd ../kit/setup/files
+sudo apt update && sudo apt install -y git
+git clone https://github.com/gtsop/event-translation-kit.git ~/event-translation-kit
+
+cd ~/event-translation-kit/x201-server
+sudo ./install.sh
+
+cd ~/event-translation-kit/kit/setup/files
 sudo ./harden.sh
 ```
 
-At the very end of `harden.sh`, your home internet connection will drop — that is normal, because the script switches the X201's wired Ethernet port to its permanent static IP (`10.10.10.10/24`) and turns off Wi‑Fi.
+`install.sh` installs Docker, `/opt/hallspeak`, systemd units, LightDM auto-login, and pulls `ghcr.io/simon-vajda/hallspeak` and `caddy:2`.
 
-### What `harden.sh` configures
+`harden.sh` installs `ufw`, `qrencode`, `zenity`, and `lm-sensors`, then applies the field configuration (your internet connection will drop at the end when Ethernet switches to `10.10.10.10/24`):
 
-- **Hallspeak & Caddy (`/opt/hallspeak/.env` and `/opt/hallspeak/Caddyfile`)**:
-  - `PUBLIC_ADDRESS=10.10.10.10` and `HALLSPEAK_STATIC_CONFIG=1` (prevents boot scripts from overwriting the IP or Caddyfile)
-  - `HOST=127.0.0.1` (Hallspeak's unencrypted port `3000` only listens on loopback, never on the LAN)
-  - `MEDIA_MAX_WORKERS=1` and empty `MEDIA_STUN_URL=` (no external STUN queries while offline)
-  - Caddy listens on `:443` (HTTPS for admin/interpreter) and `:80` (plain HTTP option for guest phones)
-- **Desktop icons**:
-  - **Hallspeak Admin** — opens `https://10.10.10.10/` in Firefox
-  - **Guest QR Code** — pops up a box asking for the Event PIN and saves a warning-free `http://10.10.10.10/events/<PIN>` QR image on the Desktop
-- **Laptop power & sleep**:
-  - Disables suspend/hibernate and ignores closing the laptop lid (`HandleLidSwitch=ignore`), so closing the X201 lid on an event table never kills a live broadcast.
-  - Also open **Applications → Settings → Power Manager → Display** in XFCE and switch **Display power management** off if you want the screen to stay awake as a booth monitor.
-- **Security & radio cleanup**:
-  - Enables `ufw` allowing **only** `80/tcp`, `443/tcp`, and `44400-44401/tcp+udp`
-  - Disables Wi‑Fi, Bluetooth, SSH (`port 22`), Cups printing, Avahi, and background `apt` timers
+- **`/opt/hallspeak/.env` & `Caddyfile`**: pins `PUBLIC_ADDRESS=10.10.10.10` (`HALLSPEAK_STATIC_CONFIG=1`), binds Hallspeak (`:3000`) to `127.0.0.1`, sets `MEDIA_MAX_WORKERS=1` with empty `MEDIA_STUN_URL=`, and serves `:443` (HTTPS) + `:80` (HTTP).
+- **Desktop launchers**: **Hallspeak Admin** (`https://10.10.10.10/`) and **Guest QR Code** (`http://10.10.10.10/events/<PIN>` PNG generator).
+- **Power**: masks sleep/suspend/hibernate targets and sets `HandleLidSwitch=ignore` in `logind`.
+- **Firewall & services**: enables `ufw` allowing only `80/tcp`, `443/tcp`, and `44400-44401/tcp+udp`; disables Wi‑Fi, Bluetooth, SSH, CUPS, Avahi, and `apt` timers; switches wired Ethernet to static `10.10.10.10/24` (gateway/DNS `10.10.10.1`).
 
-## 3. Check thermals and audio hardware
+## 3. Desktop power, audio, and thermals
 
-1. Run `sensors` in a terminal once. An X201 has a 2010 Core i5; if idle CPU temperatures sit above ~60 °C, blow dust out of the left-side heatsink vent or apply fresh thermal paste before putting it into service.
-2. Plug in the **USB headset** you plan to pack in the kit, open **PulseAudio Volume Control** (or XFCE Sound Settings), and set the USB headset as the default input/output. Avoid the X201's built-in palmrest microphone — it sits directly above the cooling fan.
-
-## 4. Label and set aside
-
-Put a small label on the X201 (and on its 20V barrel/slim-tip charger):
-- **`X201 Server (10.10.10.10) → Switch Port 2`**
-
-Shut the X201 down (`sudo poweroff`) and move on to [Step 2 — GL-AR750](02-ar750-router.md).
+1. **Display sleep** (optional, if keeping the screen awake as a booth monitor): **Applications → Settings → Power Manager → Display** → turn **Display power management** off.
+2. **Default audio device**: plug in the kit's **USB headset**, open **PulseAudio Volume Control** (or XFCE Sound Settings), and set it as default input and output. Do not use the X201's internal mic, which sits directly over the CPU fan.
+3. **Thermals**: run `sensors`. If idle CPU temperature exceeds ~60 °C, clear dust from the left heatsink or repaste before deploying.
+4. Shut the X201 down.

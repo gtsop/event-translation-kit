@@ -11,7 +11,7 @@ cd "${APP_DIR}"
 STATIC_CONFIG="$(awk -F= '/^HALLSPEAK_STATIC_CONFIG=/{print $2; exit}' "${ENV_FILE}" 2>/dev/null || true)"
 
 if [[ "${STATIC_CONFIG}" != "1" ]]; then
-  # Dynamic mode (roaming USB stick): wait up to ~2 minutes for DHCP and rewrite Caddyfile.
+  # Dynamic DHCP mode (before harden.sh pins static config): wait up to ~2 minutes for IPv4 and rewrite Caddyfile.
   for _ in $(seq 1 60); do
     if HALLSPEAK_ENV_FILE="${ENV_FILE}" "${DETECT}"; then
       break

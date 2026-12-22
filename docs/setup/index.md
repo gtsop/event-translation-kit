@@ -1,6 +1,6 @@
 # Hardware Setup
 
-Configure each device individually on the bench, label everything, then assemble and test before packing the kit. Steps 1 and 2 require temporary internet access (for Ubuntu/Docker pulls and installing LuCI on the router); after that, the kit runs completely offline.
+Configure each device individually on the bench, label everything, then assemble and test before packing the kit. Only Step 1 requires temporary internet access (for Ubuntu package and Docker image downloads); everything else runs completely offline.
 
 1. **[ThinkPad X201](01-x201-server.md)** — Xubuntu 24.04 LTS, Hallspeak + Caddy stack, host lockdown
 2. **[GL.iNet GL-AR750](02-ar750-router.md)** — DHCP (`10.10.10.50–250`) and offline `dnsmasq`

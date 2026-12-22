@@ -1,11 +1,6 @@
 # Step 2 — GL.iNet GL-AR750
 
-If configuring the AR750 from the X201 (whose Ethernet port is pinned to `10.10.10.10/24`), add a temporary `192.168.8.100/24` setup IP first:
-
-```sh
-cd ~/event-translation-kit/scripts
-sudo ./setup-lan-ip.sh ar750
-```
+The AR750 runs OpenWrt with SSH enabled, so `configure-ar750.sh` configures everything over SSH via `uci` — no `WAN` internet connection or LuCI install required.
 
 ## 1. Factory reset
 
@@ -13,44 +8,33 @@ sudo ./setup-lan-ip.sh ar750
 2. Hold the bottom **Reset** button for ~10 seconds until the power LED shifts from slow blinking to rapid blinking (~4 Hz), then release.
 3. Wait ~1–2 minutes for it to reboot to `192.168.8.1`.
 
-## 2. Admin password and LuCI install
+## 2. Set initial admin password
 
-Current AR750 firmware omits LuCI to save flash; connect `WAN` to the internet once to install it.
+Dropbear blocks SSH login until a password is set on first boot:
 
-1. Connect your computer to **`LAN1`**, open **`http://192.168.8.1`**, choose a language, and set an admin password.
-2. Connect your home/office network to **`WAN`** and wait for **Internet** to show connected. (Optionally install firmware updates under **System → Upgrade** first.)
-3. Go to **More Settings → Advanced** and click **Install LuCI** (refresh the repository first if prompted).
-4. Verify **`http://192.168.8.1/cgi-bin/luci`** opens and accepts `root` + your admin password, then **unplug `WAN`**. Leave `WAN` empty from here on.
+1. Plug an Ethernet cable from the X201 into **`LAN1`** on the AR750 (leave `WAN` empty).
+2. On the X201, add the temporary `192.168.8.x` setup IP:
+   ```sh
+   cd ~/event-translation-kit/scripts
+   sudo ./setup-lan-ip.sh ar750
+   ```
+3. Open **`http://192.168.8.1`**, choose a language, and set an admin password.
 
-## 3. Disable radios and unused services
+## 3. Apply configuration via SSH
 
-In the main GL.iNet UI (`http://192.168.8.1`):
+From `~/event-translation-kit/scripts` on the X201, run:
 
-1. **Wireless**: turn **OFF** 2.4 GHz, 5 GHz, and Guest Wi‑Fi.
-2. **Internet**: disable **Repeater** auto-scan.
-3. **Applications / VPN / More Settings**:
-   - Disable **GoodCloud**, **Dynamic DNS**, **UPnP**, and any VPN/Tor/AdGuard services.
-   - **Toggle Button Settings**: set the physical side switch to **No function**.
+```sh
+sudo ./configure-ar750.sh
+```
 
-## 4. Offline DNS and IPv6 (LuCI)
+Enter the admin password you set in §2 when `ssh` prompts for `root@192.168.8.1`.
 
-With `WAN` unplugged, phones still query OS connectivity-check domains; `no-resolv` makes `dnsmasq` return immediate `NXDOMAIN` (`<1 ms`) instead of stalling on upstream timeouts.
+`configure-ar750.sh` is idempotent (re-running it later finds the router at `10.10.10.1` automatically) and configures:
 
-In LuCI (`http://192.168.8.1/cgi-bin/luci`):
+- **Wireless & repeater**: disables 2.4 GHz, 5 GHz, guest Wi‑Fi, and repeater auto-scan (`wifi down`).
+- **Services & side switch**: disables GoodCloud, DDNS, UPnP, VPNs, and sets the physical toggle switch to no function.
+- **Offline `dnsmasq` & IPv6**: enables `noresolv=1` (`<1 ms` `NXDOMAIN` for phone connectivity checks when `WAN` is empty) and `boguspriv=1`, and disables IPv6 RA/DHCPv6.
+- **LAN & DHCP**: switches LAN to `10.10.10.1/24` with DHCP range `10.10.10.50–250` (`2h` lease), removes the temporary `192.168.8.100/24` IP from the X201, and verifies `10.10.10.1` responds to ping.
 
-1. **Network → DHCP and DNS**:
-   - **General Settings**: enable **Bogus private reverse lookups** (do not add any wildcard `/#/...` address entries — spoofing all domains triggers OS captive-portal mini-browsers that suspend audio).
-   - **Resolv and Hosts Files**: enable **Ignore resolve file** (`no-resolv`).
-   - **Save & Apply**.
-2. **Network → Interfaces → LAN → Edit → DHCP Server → IPv6 Settings**: set Router Advertisement and DHCPv6 to **Disabled** → **Save & Apply**.
-3. **System → Administration**: disable SSH password login (or disable the LAN Dropbear instance).
-
-## 5. LAN IP and DHCP pool (apply last)
-
-In the GL.iNet UI (**More Settings → LAN IP**) or LuCI (**Network → Interfaces → LAN**):
-
-- **IPv4 address**: `10.10.10.1`
-- **Netmask**: `255.255.255.0`
-- **DHCP range**: `10.10.10.50` – `10.10.10.250`, lease time `2h`
-
-Apply (this drops `192.168.8.1`), wait ~30 seconds, unplug `LAN1`, and run `sudo ./setup-lan-ip.sh reset` if you used the X201.
+Unplug `LAN1` once the script reports `GL-AR750 configured and verified at 10.10.10.1`.

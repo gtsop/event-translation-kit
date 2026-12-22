@@ -74,7 +74,7 @@ STACK_CHANGED=0
 if write_if_changed "${APP_DIR}/compose.yaml" 0644 <"${CONF_DIR}/compose.yaml"; then
   STACK_CHANGED=1
 fi
-for helper in start-hallspeak.sh detect-public-address.sh open-admin.sh guest-qr.sh wipe-event-data.sh enable-wifi-debug.sh setup-lan-ip.sh debug-crash.sh; do
+for helper in start-hallspeak.sh detect-public-address.sh open-admin.sh guest-qr.sh wipe-event-data.sh enable-wifi-debug.sh setup-lan-ip.sh configure-ar750.sh debug-crash.sh; do
   [[ -f "${SCRIPT_DIR}/${helper}" ]] && cp -f "${SCRIPT_DIR}/${helper}" "${APP_DIR}/scripts/${helper}"
 done
 chmod 755 "${APP_DIR}/scripts/"*.sh

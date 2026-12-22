@@ -11,12 +11,28 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONF_DIR="${SCRIPT_DIR}/config"
 APP_DIR=/opt/hallspeak
-APP_USER="${SUDO_USER:-$(logname 2>/dev/null || echo root)}"
 
-if [[ "${APP_USER}" == root ]] || ! id "${APP_USER}" >/dev/null 2>&1; then
-  echo "Could not detect a normal desktop user. Log in as that user and run: sudo ./install.sh" >&2
+resolve_app_user() {
+  local candidate
+  for candidate in \
+    "${SUDO_USER:-}" \
+    "$(logname 2>/dev/null || true)" \
+    "$(awk -F= '/^autologin-user=/{print $2; exit}' /etc/lightdm/lightdm.conf.d/50-hallspeak-autologin.conf 2>/dev/null || true)" \
+    "$(getent passwd | awk -F: '$3 >= 1000 && $3 < 60000 {print $1; exit}')"
+  do
+    if [[ -n "${candidate}" && "${candidate}" != "root" ]] && id "${candidate}" >/dev/null 2>&1; then
+      printf '%s\n' "${candidate}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+if ! APP_USER="$(resolve_app_user)"; then
+  echo "Could not detect a non-root desktop user. Create or log in as a normal user and run: sudo ./install.sh" >&2
   exit 1
 fi
+
 APP_HOME="$(getent passwd "${APP_USER}" | cut -d: -f6)"
 uid="$(id -u "${APP_USER}")"
 gid="$(id -g "${APP_USER}")"
@@ -28,6 +44,9 @@ pkg_installed() {
 ensure_packages() {
   local missing=()
   for pkg in "$@"; do
+    if [[ "${pkg}" == "firefox" ]] && command -v firefox >/dev/null 2>&1; then
+      continue
+    fi
     pkg_installed "${pkg}" || missing+=("${pkg}")
   done
   if (( ${#missing[@]} > 0 )); then
@@ -46,9 +65,8 @@ set_env_kv() {
     { print }
     END { if (!done) print k "=" v }
   ' "${file}" >"${tmp}"
-  chown --reference="${file}" "${tmp}" 2>/dev/null || true
-  chmod --reference="${file}" "${tmp}" 2>/dev/null || chmod 644 "${tmp}"
-  mv "${tmp}" "${file}"
+  cat "${tmp}" >"${file}"
+  rm -f "${tmp}"
 }
 
 trust_desktop_file() {
@@ -68,9 +86,10 @@ trust_desktop_file() {
 
 echo "==> Ensuring base packages"
 ensure_packages \
-  ca-certificates curl gnupg \
+  ca-certificates curl gnupg python3 \
   apt-transport-https software-properties-common \
-  firefox network-manager network-manager-gnome
+  firefox network-manager network-manager-gnome \
+  qrencode zenity
 
 echo "==> Ensuring lightweight desktop (XFCE)"
 if ! pkg_installed lightdm && ! pkg_installed gdm3; then
@@ -115,7 +134,7 @@ fi
 
 STATIC_CONFIG=""
 if [[ -f "${APP_DIR}/.env" ]]; then
-  STATIC_CONFIG="$(awk -F= '/^HALLSPEAK_STATIC_CONFIG=/{print $2; exit}' "${APP_DIR}/.env" 2>/dev/null || true)"
+  STATIC_CONFIG="$(awk -F= '/^HALLSPEAK_STATIC_CONFIG=/{gsub(/[[:space:]"'\'']/,"",$2); print $2; exit}' "${APP_DIR}/.env" 2>/dev/null || true)"
 fi
 
 systemctl unmask docker.service docker.socket 2>/dev/null || true
@@ -132,9 +151,9 @@ fi
 
 echo "==> Syncing /opt/hallspeak"
 mkdir -p "${APP_DIR}/scripts" "${APP_DIR}/data" "${APP_DIR}/desktop"
-cp -f "${CONF_DIR}/compose.yaml" "${APP_DIR}/compose.yaml"
+cat "${CONF_DIR}/compose.yaml" >"${APP_DIR}/compose.yaml"
 if [[ "${STATIC_CONFIG}" != "1" || ! -f "${APP_DIR}/Caddyfile" ]]; then
-  cp -f "${CONF_DIR}/Caddyfile.base" "${APP_DIR}/Caddyfile"
+  cat "${CONF_DIR}/Caddyfile.base" >"${APP_DIR}/Caddyfile"
 fi
 for helper in start-hallspeak.sh detect-public-address.sh open-admin.sh guest-qr.sh wipe-event-data.sh enable-wifi-debug.sh setup-lan-ip.sh configure-ar750.sh debug-crash.sh; do
   [[ -f "${SCRIPT_DIR}/${helper}" ]] && cp -f "${SCRIPT_DIR}/${helper}" "${APP_DIR}/scripts/${helper}"
@@ -156,7 +175,7 @@ usermod -aG docker "${APP_USER}" || true
 chown "${APP_USER}:${APP_USER}" "${APP_DIR}" "${APP_DIR}/compose.yaml" "${APP_DIR}/Caddyfile" "${APP_DIR}/.env"
 chown -R "${APP_USER}:${APP_USER}" "${APP_DIR}/scripts" "${APP_DIR}/desktop" "${APP_DIR}/data"
 
-echo "==> Desktop shortcut + login autostart"
+echo "==> Desktop shortcuts + login autostart"
 install -d -o "${APP_USER}" -g "${APP_USER}" \
   "${APP_HOME}/Desktop" \
   "${APP_HOME}/.config/autostart" \
@@ -165,9 +184,15 @@ install -d -o "${APP_USER}" -g "${APP_USER}" \
 install -o "${APP_USER}" -g "${APP_USER}" -m 755 \
   "${APP_DIR}/desktop/hallspeak-admin.desktop" \
   "${APP_HOME}/Desktop/hallspeak-admin.desktop"
+install -o "${APP_USER}" -g "${APP_USER}" -m 755 \
+  "${APP_DIR}/desktop/hallspeak-guest-qr.desktop" \
+  "${APP_HOME}/Desktop/hallspeak-guest-qr.desktop"
 install -o "${APP_USER}" -g "${APP_USER}" -m 644 \
   "${APP_DIR}/desktop/hallspeak-admin.desktop" \
   "${APP_HOME}/.local/share/applications/hallspeak-admin.desktop"
+install -o "${APP_USER}" -g "${APP_USER}" -m 644 \
+  "${APP_DIR}/desktop/hallspeak-guest-qr.desktop" \
+  "${APP_HOME}/.local/share/applications/hallspeak-guest-qr.desktop"
 install -o "${APP_USER}" -g "${APP_USER}" -m 644 \
   "${APP_DIR}/desktop/hallspeak-autostart.desktop" \
   "${APP_HOME}/.config/autostart/hallspeak-autostart.desktop"
@@ -176,7 +201,7 @@ trust_desktop_file "${APP_HOME}/Desktop/hallspeak-admin.desktop"
 trust_desktop_file "${APP_HOME}/Desktop/hallspeak-guest-qr.desktop"
 
 echo "==> Ensuring Docker images"
-HALLSPEAK_VER="$(awk -F= '/^HALLSPEAK_VERSION=/{print $2; exit}' "${APP_DIR}/.env" 2>/dev/null || true)"
+HALLSPEAK_VER="$(awk -F= '/^HALLSPEAK_VERSION=/{gsub(/[[:space:]"'\'']/,"",$2); print $2; exit}' "${APP_DIR}/.env" 2>/dev/null || true)"
 HALLSPEAK_VER="${HALLSPEAK_VER:-0.16.1}"
 HAVE_IMAGES=0
 if docker image inspect "ghcr.io/simon-vajda/hallspeak:${HALLSPEAK_VER}" >/dev/null 2>&1 \
@@ -184,7 +209,7 @@ if docker image inspect "ghcr.io/simon-vajda/hallspeak:${HALLSPEAK_VER}" >/dev/n
   HAVE_IMAGES=1
 fi
 
-if ! (cd "${APP_DIR}" && docker compose --env-file .env pull); then
+if ! (cd "${APP_DIR}" && COMPOSE_PROJECT_NAME=hallspeak docker compose --env-file .env pull); then
   if [[ "${HAVE_IMAGES}" -eq 1 ]]; then
     echo "Warning: image pull failed (offline?), continuing with cached local images." >&2
   else
@@ -210,13 +235,13 @@ fi
 echo "==> Starting Hallspeak"
 systemctl restart hallspeak.service
 
-IP="$(awk -F= '/^PUBLIC_ADDRESS=/{print $2; exit}' "${APP_DIR}/.env")"
+IP="$(awk -F= '/^PUBLIC_ADDRESS=/{gsub(/[[:space:]"'\'']/,"",$2); print $2; exit}' "${APP_DIR}/.env")"
 cat <<EOF
 
 Installed / verified Hallspeak server on X201.
 
   Desktop: XFCE (auto-login as ${APP_USER})
-  Shortcut on the Desktop: "Hallspeak Admin"
+  Shortcuts on the Desktop: "Hallspeak Admin" and "Guest QR Code"
   Admin URL: https://${IP}/admin (or https://127.0.0.1/admin)
 
   Next step for field kit: sudo ./harden.sh

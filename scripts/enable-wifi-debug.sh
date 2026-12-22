@@ -3,16 +3,36 @@
 # Usage:
 #   sudo ./enable-wifi-debug.sh          # unblock & enable Wi-Fi, keep 10.10.10.10 from hijacking default route
 #   sudo ./enable-wifi-debug.sh --off    # disable & rfkill-block Wi-Fi again for events
+#   sudo ./enable-wifi-debug.sh status   # show current Wi-Fi / route state
 set -euo pipefail
 
-if [[ "${EUID}" -ne 0 ]]; then
-  echo "Run as root: sudo $0 [--off]" >&2
-  exit 1
-fi
-
 MODE="on"
-if [[ "${1:-}" == "--off" || "${1:-}" == "--lock" ]]; then
-  MODE="off"
+case "${1:-on}" in
+  on|--on)
+    MODE="on"
+    ;;
+  off|--off|--lock|lock)
+    MODE="off"
+    ;;
+  status|--status)
+    rfkill list wifi || true
+    nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device status || true
+    ip -4 route || true
+    exit 0
+    ;;
+  -h|--help)
+    sed -n '2,6p' "$0" | sed 's/^# \?//'
+    exit 0
+    ;;
+  *)
+    echo "Unknown argument: $1 (use: on | --off | status)" >&2
+    exit 1
+    ;;
+esac
+
+if [[ "${EUID}" -ne 0 ]]; then
+  echo "Run as root: sudo $0 $*" >&2
+  exit 1
 fi
 
 # Ensure hallspeak-lan never claims a dead default gateway/DNS that conflicts with Wi-Fi

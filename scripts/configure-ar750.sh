@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
 # Fully headless GL.iNet GL-AR750 setup:
 #   1. Completes first-boot wizard (language + admin password) via HTTP API if factory-fresh
-#   2. Downloads & SHA-256 verifies latest official GL.iNet firmware via X201 Wi-Fi and flashes via SSH
-#   3. Applies all Hallspeak OpenWrt UCI settings and moves LAN to 10.10.10.1/24
+#   2. Optionally factory-resets (/overlay wipe via firstboot or sysupgrade -n) when --reset is passed
+#   3. Downloads & SHA-256 verifies latest official GL.iNet firmware via X201 Wi-Fi and flashes via SSH
+#   4. Applies all Hallspeak OpenWrt UCI settings, switches LAN to 10.10.10.1/24, and verifies DHCP/DNS
 #
 # Router WAN stays unplugged the entire time. Safe & idempotent to re-run at 192.168.8.1 or 10.10.10.1.
 #
 # Usage:
 #   sudo ./configure-ar750.sh                  # full headless init + firmware update + UCI config
+#   sudo ./configure-ar750.sh --reset          # factory-wipe router first (requires current password if initialized)
 #   sudo ./configure-ar750.sh --skip-update    # init (if needed) + UCI config only
 #   sudo ./configure-ar750.sh --fw FILE.bin    # flash specific .bin image + UCI config
 set -euo pipefail
 
 if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
-  sed -n '2,12p' "$0" | sed 's/^# \?//'
+  sed -n '2,14p' "$0" | sed 's/^# \?//'
   exit 0
 fi
 
@@ -22,18 +24,32 @@ if [[ "${EUID}" -ne 0 ]]; then
   exit 1
 fi
 
+for bin in curl python3 ssh ip ping sha256sum; do
+  if ! command -v "${bin}" >/dev/null 2>&1; then
+    echo "Error: required command '${bin}' is not installed." >&2
+    exit 1
+  fi
+done
+
 ROUTER_FINAL_IP="${ROUTER_FINAL_IP:-10.10.10.1}"
 HALLSPEAK_IP="${HALLSPEAK_IP:-10.10.10.10}"
 CACHE_DIR="/var/cache/hallspeak/ar750"
 FW_API_URL="https://firmware-api.gl-inet.com/cloud-api/model/info?model=ar750"
-ADMIN_PASS="${AR750_PASSWORD:-}"
 
+CURRENT_PASS="${AR750_CURRENT_PASSWORD:-${AR750_PASSWORD:-}}"
+NEW_PASS="${AR750_PASSWORD:-}"
+
+DO_RESET=0
 SKIP_UPDATE=0
 CUSTOM_FW=""
 EXPLICIT_IP=""
 
 while (( $# > 0 )); do
   case "$1" in
+    --reset|--factory-reset)
+      DO_RESET=1
+      shift
+      ;;
     --skip-update|--no-update)
       SKIP_UPDATE=1
       shift
@@ -41,6 +57,14 @@ while (( $# > 0 )); do
     --fw)
       CUSTOM_FW="${2:?--fw requires a file path}"
       shift 2
+      ;;
+    -h|--help)
+      sed -n '2,14p' "$0" | sed 's/^# \?//'
+      exit 0
+      ;;
+    -*)
+      echo "Unknown option: $1 (try --help)" >&2
+      exit 1
       ;;
     *)
       EXPLICIT_IP="$1"
@@ -68,6 +92,13 @@ cat >"${ASKPASS_SCRIPT}" <<'EOF'
 printf '%s\n' "${AR750_ASKPASS_SECRET:-}"
 EOF
 
+ensure_temp_8_subnet() {
+  if ! ip -4 -o addr show dev "${ETH_DEV}" | grep -q ' 192\.168\.8\.'; then
+    ip addr replace "192.168.8.100/24" dev "${ETH_DEV}"
+    ADDED_TEMP_IP=1
+  fi
+}
+
 close_ssh_master() {
   if [[ -S "${CTRL_SOCK}" ]]; then
     ssh -S "${CTRL_SOCK}" -O exit root@dummy >/dev/null 2>&1 || rm -f "${CTRL_SOCK}"
@@ -77,11 +108,13 @@ close_ssh_master() {
 cleanup_temp_ip() {
   if (( ADDED_TEMP_IP == 1 )); then
     ip addr del "192.168.8.100/24" dev "${ETH_DEV}" 2>/dev/null || true
+    ADDED_TEMP_IP=0
   fi
 }
 
 cleanup_on_exit() {
   close_ssh_master
+  cleanup_temp_ip
   rm -f "${ASKPASS_SCRIPT}"
 }
 trap cleanup_on_exit EXIT
@@ -102,7 +135,7 @@ SSH_OPTS=(
 run_ssh() {
   local host="$1"
   shift
-  AR750_ASKPASS_SECRET="${ADMIN_PASS}" \
+  AR750_ASKPASS_SECRET="${CURRENT_PASS}" \
     SSH_ASKPASS="${ASKPASS_SCRIPT}" \
     SSH_ASKPASS_REQUIRE=force \
     DISPLAY=ar750:0 \
@@ -110,11 +143,23 @@ run_ssh() {
 }
 
 prompt_new_password() {
-  [[ -n "${ADMIN_PASS}" ]] && return 0
+  local allow_keep="${1:-0}"
+  if [[ -n "${NEW_PASS}" ]] && (( ${#NEW_PASS} >= 8 )); then
+    return 0
+  fi
   local p1="" p2=""
   while true; do
-    read -r -s -p "Choose new AR750 admin password (min 8 characters): " p1
-    echo >&2
+    if (( allow_keep == 1 && ${#CURRENT_PASS} >= 8 )); then
+      read -r -s -p "Choose new AR750 admin password after reset (min 8 chars, or Enter to keep current): " p1
+      echo >&2
+      if [[ -z "${p1}" ]]; then
+        NEW_PASS="${CURRENT_PASS}"
+        return 0
+      fi
+    else
+      read -r -s -p "Choose new AR750 admin password (min 8 characters): " p1
+      echo >&2
+    fi
     if (( ${#p1} < 8 )); then
       echo "Password must be at least 8 characters." >&2
       continue
@@ -125,24 +170,21 @@ prompt_new_password() {
       echo "Passwords did not match; try again." >&2
       continue
     fi
-    ADMIN_PASS="${p1}"
-    break
+    NEW_PASS="${p1}"
+    return 0
   done
 }
 
 prompt_existing_password() {
-  [[ -n "${ADMIN_PASS}" ]] && return 0
-  read -r -s -p "Enter current AR750 admin password for root@${TARGET_IP}: " ADMIN_PASS
+  [[ -n "${CURRENT_PASS}" ]] && return 0
+  read -r -s -p "Enter current AR750 admin password for root@${TARGET_IP}: " CURRENT_PASS
   echo >&2
 }
 
 probe_router_ip() {
   if [[ -n "${EXPLICIT_IP}" ]]; then
     TARGET_IP="${EXPLICIT_IP}"
-    if [[ "${TARGET_IP}" == 192.168.8.* ]] && ! ip -4 -o addr show dev "${ETH_DEV}" | grep -q ' 192\.168\.8\.'; then
-      ip addr replace "192.168.8.100/24" dev "${ETH_DEV}"
-      ADDED_TEMP_IP=1
-    fi
+    [[ "${TARGET_IP}" == 192.168.8.* ]] && ensure_temp_8_subnet
     return 0
   fi
 
@@ -151,15 +193,11 @@ probe_router_ip() {
     TARGET_IP="${ROUTER_FINAL_IP}"
     echo "Found router on kit IP: ${TARGET_IP}"
   else
-    if ! ip -4 -o addr show dev "${ETH_DEV}" | grep -q ' 192\.168\.8\.'; then
-      ip addr replace "192.168.8.100/24" dev "${ETH_DEV}"
-      ADDED_TEMP_IP=1
-    fi
+    ensure_temp_8_subnet
     if ping -I "${ETH_DEV}" -c 2 -W 1 "192.168.8.1" >/dev/null 2>&1; then
       TARGET_IP="192.168.8.1"
       echo "Found factory-default router at: ${TARGET_IP}"
     else
-      cleanup_temp_ip
       echo "Error: no response from ${ROUTER_FINAL_IP} or 192.168.8.1 on ${ETH_DEV}." >&2
       echo "Check that the AR750 is powered on, booted (~1 min), and plugged into LAN1 (not WAN)." >&2
       exit 1
@@ -230,11 +268,11 @@ wait_for_oobe_api() {
 complete_oobe_headless() {
   local ip="$1" state="$2"
   echo "==> Router at ${ip} is factory-fresh (${state}); initializing language (en) and admin password via CLI..."
-  prompt_new_password
+  prompt_new_password 0
 
   if [[ "${state}" == "uninitialized_v4" ]]; then
     local payload resp ok=""
-    payload="$(AR750_INIT_PASS="${ADMIN_PASS}" python3 -c '
+    payload="$(AR750_INIT_PASS="${NEW_PASS}" python3 -c '
 import json, os
 print(json.dumps({
     "jsonrpc": "2.0",
@@ -276,7 +314,7 @@ except Exception:
     curl --interface "${ETH_DEV}" -fsS --max-time 5 "http://${ip}/cgi-bin/api/router/language/set" -d "language=EN" >/dev/null 2>&1 || true
     local resp3 ok3=""
     resp3="$(curl --interface "${ETH_DEV}" -fsS --max-time 10 "http://${ip}/cgi-bin/api/router/initpwd" \
-      --data-urlencode "newpwd=${ADMIN_PASS}")"
+      --data-urlencode "newpwd=${NEW_PASS}")"
     ok3="$(printf '%s' "${resp3}" | python3 -c '
 import json, sys
 try:
@@ -292,7 +330,7 @@ except Exception:
     fi
   fi
 
-  # Give Dropbear a moment to enable/reload after first-boot initialization
+  CURRENT_PASS="${NEW_PASS}"
   sleep 3
 }
 
@@ -324,6 +362,31 @@ connect_and_read_router_info() {
   done
   rm -f "${err_file}"
   return 1
+}
+
+wait_for_reboot_and_reinit() {
+  local ip="$1"
+  echo "==> Waiting for AR750 to boot back up at ${ip}..."
+  local came_back=0
+  for _ in $(seq 1 90); do
+    if ping -I "${ETH_DEV}" -c 1 -W 1 "${ip}" >/dev/null 2>&1; then
+      came_back=1
+      break
+    fi
+    sleep 2
+  done
+  if (( came_back == 0 )); then
+    echo "Error: router did not respond at ${ip} within 3 minutes." >&2
+    exit 1
+  fi
+
+  local post_state
+  post_state="$(wait_for_oobe_api "${ip}")"
+  if [[ "${post_state}" == "uninitialized_v4" || "${post_state}" == "uninitialized_v3" ]]; then
+    complete_oobe_headless "${ip}" "${post_state}"
+  else
+    sleep 5
+  fi
 }
 
 resolve_firmware() {
@@ -401,22 +464,33 @@ for item in data.get("info", []):
 TARGET_IP=""
 probe_router_ip
 
+STARTED_UNINITIALIZED=0
 OOBE_STATE="$(wait_for_oobe_api "${TARGET_IP}")"
 if [[ "${OOBE_STATE}" == "uninitialized_v4" || "${OOBE_STATE}" == "uninitialized_v3" ]]; then
+  STARTED_UNINITIALIZED=1
+  if (( DO_RESET == 1 )); then
+    echo "==> Router is already in factory-fresh state; skipping redundant reset."
+  fi
   complete_oobe_headless "${TARGET_IP}" "${OOBE_STATE}"
 else
   prompt_existing_password
+  if (( DO_RESET == 1 )); then
+    prompt_new_password 1
+  elif [[ -z "${NEW_PASS}" ]] && (( ${#CURRENT_PASS} >= 8 )); then
+    NEW_PASS="${CURRENT_PASS}"
+  fi
 fi
 
 echo "==> Connecting via SSH to root@${TARGET_IP}..."
 ROUTER_INFO=""
 if ! ROUTER_INFO="$(connect_and_read_router_info "${TARGET_IP}")"; then
   echo "Error: SSH authentication to root@${TARGET_IP} failed (wrong password or SSH disabled)." >&2
-  cleanup_temp_ip
+  echo "If you do not know the existing password, hold the physical Reset button for ~10s while booted, then re-run." >&2
   exit 1
 fi
 
 IFS=$'\t' read -r BOARD_NAME CURRENT_VER <<<"${ROUTER_INFO}"
+CURRENT_VER_CLEAN="${CURRENT_VER#[vV]}"
 echo "==> Connected: board='${BOARD_NAME}', installed firmware='${CURRENT_VER}'"
 
 # Guard strictly against flashing the wrong model (e.g. gl-ar750s Slate vs gl-ar750 Creta)
@@ -424,23 +498,26 @@ case "${BOARD_NAME}" in
   gl-ar750|glinet,gl-ar750|*gl-ar750)
     if [[ "${BOARD_NAME}" == *ar750s* ]]; then
       echo "Error: connected router is an AR750S ('${BOARD_NAME}'), not a GL-AR750 Creta." >&2
-      cleanup_temp_ip
       exit 1
     fi
     ;;
   *)
     echo "Error: unexpected router board '${BOARD_NAME}' (expected gl-ar750). Aborting." >&2
-    cleanup_temp_ip
     exit 1
     ;;
 esac
+
+RESET_PENDING=0
+if (( DO_RESET == 1 && STARTED_UNINITIALIZED == 0 )); then
+  RESET_PENDING=1
+fi
 
 # Step 1: Optional firmware upgrade (streamed from X201 over LAN1; router never touches the internet)
 if (( SKIP_UPDATE == 0 )) && resolve_firmware; then
   NEED_FLASH=0
   if [[ "${FW_VER}" == "custom" ]]; then
     NEED_FLASH=1
-  elif [[ "${CURRENT_VER}" == "unknown" ]] || dpkg --compare-versions "${CURRENT_VER}" lt "${FW_VER}"; then
+  elif [[ "${CURRENT_VER_CLEAN}" == "unknown" ]] || dpkg --compare-versions "${CURRENT_VER_CLEAN}" lt "${FW_VER#[vV]}"; then
     NEED_FLASH=1
   fi
 
@@ -448,11 +525,16 @@ if (( SKIP_UPDATE == 0 )) && resolve_firmware; then
     echo "==> Firmware is already up to date (${CURRENT_VER})."
   else
     echo "==> Upgrading GL-AR750 firmware: ${CURRENT_VER} -> ${FW_VER}"
-    MAJOR_CUR="${CURRENT_VER%%.*}"
+    MAJOR_CUR="${CURRENT_VER_CLEAN%%.*}"
     SYSUPGRADE_FLAGS=""
-    if [[ "${MAJOR_CUR}" == "3" && "${FW_VER}" == 4.* ]]; then
+    if (( RESET_PENDING == 1 )); then
       SYSUPGRADE_FLAGS="-n"
-      echo "    Note: 3.x -> 4.x major upgrade uses clean flash (sysupgrade -n); password will be re-initialized automatically after reboot."
+      RESET_PENDING=0
+      echo "    Note: --reset active; flashing with 'sysupgrade -n' to wipe /overlay and update firmware in one reboot."
+    elif [[ "${MAJOR_CUR}" == "3" && "${FW_VER#[vV]}" == 4.* ]]; then
+      SYSUPGRADE_FLAGS="-n"
+      prompt_new_password 1
+      echo "    Note: 3.x -> 4.x major upgrade uses clean flash (sysupgrade -n); password will be re-initialized automatically."
     fi
 
     echo "==> Streaming verified firmware image ($(basename "${FW_FILE}")) to /tmp/firmware.bin..."
@@ -477,42 +559,39 @@ if (( SKIP_UPDATE == 0 )) && resolve_firmware; then
     sleep 20
     if [[ "${SYSUPGRADE_FLAGS}" == "-n" ]]; then
       TARGET_IP="192.168.8.1"
-      if ! ip -4 -o addr show dev "${ETH_DEV}" | grep -q ' 192\.168\.8\.'; then
-        ip addr replace "192.168.8.100/24" dev "${ETH_DEV}"
-      fi
+      ensure_temp_8_subnet
     fi
 
-    echo "==> Waiting for AR750 to boot back up at ${TARGET_IP}..."
-    came_back=0
-    for _ in $(seq 1 90); do
-      if ping -I "${ETH_DEV}" -c 1 -W 1 "${TARGET_IP}" >/dev/null 2>&1; then
-        came_back=1
-        break
-      fi
-      sleep 2
-    done
-    if (( came_back == 0 )); then
-      echo "Error: router did not respond at ${TARGET_IP} within 3 minutes after flash." >&2
-      exit 1
-    fi
-
-    POST_STATE="$(wait_for_oobe_api "${TARGET_IP}")"
-    if [[ "${POST_STATE}" == "uninitialized_v4" || "${POST_STATE}" == "uninitialized_v3" ]]; then
-      complete_oobe_headless "${TARGET_IP}" "${POST_STATE}"
-    else
-      sleep 5
-    fi
+    wait_for_reboot_and_reinit "${TARGET_IP}"
 
     if ! ROUTER_INFO="$(connect_and_read_router_info "${TARGET_IP}")"; then
       echo "Error: failed to reconnect over SSH to root@${TARGET_IP} after firmware upgrade." >&2
       exit 1
     fi
     IFS=$'\t' read -r _ NEW_VER <<<"${ROUTER_INFO}"
-    echo "==> Router running firmware ${NEW_VER}; applying UCI configuration..."
+    echo "==> Router running firmware ${NEW_VER}."
+  fi
+fi
+
+# Step 1b: Programmatic factory reset via firstboot if --reset was requested and not already handled by sysupgrade -n
+if (( RESET_PENDING == 1 )); then
+  echo "==> Triggering programmatic factory reset (firstboot -y && reboot)..."
+  run_ssh "${TARGET_IP}" 'firstboot -y && sync && ( sleep 1; reboot ) </dev/null >/dev/null 2>&1 &' || true
+  close_ssh_master
+
+  sleep 15
+  TARGET_IP="192.168.8.1"
+  ensure_temp_8_subnet
+  wait_for_reboot_and_reinit "${TARGET_IP}"
+
+  if ! ROUTER_INFO="$(connect_and_read_router_info "${TARGET_IP}")"; then
+    echo "Error: failed to reconnect over SSH to root@${TARGET_IP} after factory reset." >&2
+    exit 1
   fi
 fi
 
 # Step 2: Apply idempotent Hallspeak UCI configuration
+echo "==> Applying Hallspeak OpenWrt UCI configuration..."
 run_ssh "${TARGET_IP}" /bin/sh -s -- "${ROUTER_FINAL_IP}" <<'REMOTE_EOF'
 set -eu
 
@@ -582,14 +661,13 @@ uci set network.lan.netmask='255.255.255.0'
 uci -q delete network.lan.ip6assign || true
 uci commit network
 
-/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
-
 if [ "${OLD_IP}" != "${FINAL_IP}" ]; then
-  echo "[ar750] Switching LAN IP ${OLD_IP} -> ${FINAL_IP}..."
-  ( sleep 1; /etc/init.d/network reload ) </dev/null >/dev/null 2>&1 &
+  echo "[ar750] Switching LAN IP ${OLD_IP} -> ${FINAL_IP} and restarting dnsmasq..."
+  ( sleep 1; /etc/init.d/network reload; sleep 2; /etc/init.d/dnsmasq restart ) </dev/null >/dev/null 2>&1 &
 else
-  echo "[ar750] LAN IP already ${FINAL_IP}; reloading network..."
+  echo "[ar750] LAN IP already ${FINAL_IP}; reloading network and dnsmasq..."
   /etc/init.d/network reload >/dev/null 2>&1 || true
+  /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
 fi
 REMOTE_EOF
 
@@ -599,6 +677,7 @@ close_ssh_master
 while read -r cidr; do
   [[ "${cidr}" == 192.168.8.* ]] && ip addr del "${cidr}" dev "${ETH_DEV}" 2>/dev/null || true
 done < <(ip -4 -o addr show dev "${ETH_DEV}" | awk '{print $4}')
+ADDED_TEMP_IP=0
 
 if ! ip -4 -o addr show dev "${ETH_DEV}" | grep -Fq " ${HALLSPEAK_IP}/"; then
   ip addr replace "${HALLSPEAK_IP}/24" dev "${ETH_DEV}"
@@ -619,11 +698,26 @@ if (( reachable == 0 )); then
   exit 1
 fi
 
+# Step 3: Post-switch verification on final IP (ensures dnsmasq generated DHCP range for new subnet)
+EXPECTED_SUBNET_PREFIX="${ROUTER_FINAL_IP%.*}."
+run_ssh "${ROUTER_FINAL_IP}" /bin/sh -s -- "${EXPECTED_SUBNET_PREFIX}50" <<'VERIFY_EOF'
+set -eu
+want_start="$1"
+if ! grep -qs "${want_start}" /var/etc/dnsmasq.conf* 2>/dev/null; then
+  /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+  sleep 1
+fi
+if ! grep -qs "${want_start}" /var/etc/dnsmasq.conf* 2>/dev/null; then
+  echo "[ar750] Warning: expected DHCP start ${want_start} not yet visible in /var/etc/dnsmasq.conf*" >&2
+  exit 1
+fi
+VERIFY_EOF
+
 cat <<EOF
 
 GL-AR750 initialized, updated, configured, and verified at ${ROUTER_FINAL_IP}.
 - Language ('en') & root admin password: set
 - 2.4 GHz & 5 GHz Wi-Fi, Repeater, toggle switch, Cloud/VPN/UPnP: disabled
-- Offline dnsmasq (no-resolv) & IPv6 disabled: enabled
-- LAN IP: ${ROUTER_FINAL_IP}/24 | DHCP: 10.10.10.50-250 (2h lease)
+- Offline dnsmasq (no-resolv) & IPv6 disabled: verified
+- LAN IP: ${ROUTER_FINAL_IP}/24 | DHCP: ${EXPECTED_SUBNET_PREFIX}50-250 (2h lease) verified
 EOF

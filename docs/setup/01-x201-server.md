@@ -27,11 +27,11 @@ sudo ./harden.sh
 
 `install.sh` installs Docker, `/opt/hallspeak`, systemd units, LightDM auto-login, and pulls `ghcr.io/simon-vajda/hallspeak` and `caddy:2`.
 
-`harden.sh` installs `ufw`, `qrencode`, `zenity`, and `lm-sensors`, then applies the field configuration (your internet connection will drop at the end when Ethernet switches to `10.10.10.10/24`):
+`harden.sh` installs `ufw`, `qrencode`, `zenity`, and `lm-sensors`, then applies the field configuration (if using wired Ethernet for internet, it switches to `10.10.10.10/24` at the end):
 
 - **`/opt/hallspeak/.env` & `Caddyfile`**: pins `PUBLIC_ADDRESS=10.10.10.10` (`HALLSPEAK_STATIC_CONFIG=1`), binds Hallspeak (`:3000`) to `127.0.0.1`, sets `MEDIA_MAX_WORKERS=1` with empty `MEDIA_STUN_URL=`, and serves `:443` (HTTPS) + `:80` (HTTP).
 - **Desktop launchers**: **Hallspeak Admin** (`https://10.10.10.10/admin`) and **Guest QR Code** (`http://10.10.10.10/events/<PIN>` PNG generator).
-- **Power**: masks sleep/suspend/hibernate targets and sets `HandleLidSwitch=ignore` in `logind`.
+- **Power & logs**: masks sleep/suspend/hibernate targets, sets `HandleLidSwitch=ignore` in `logind` + XFCE Power Manager (with screen-lock disabled), and caps persistent `journald` at `200M`.
 - **Firewall & services**: enables `ufw` allowing only `80/tcp`, `443/tcp`, and `44400-44401/tcp+udp`; disables Bluetooth, SSH, CUPS, Avahi, and `apt` timers; pins wired Ethernet to static `10.10.10.10/24` (`HALLSPEAK_DISABLE_WIFI=1` also locks down Wi‑Fi).
 
 ## 3. Desktop power, audio, and thermals

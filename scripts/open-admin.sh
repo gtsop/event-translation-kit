@@ -3,6 +3,18 @@
 # Pass --wait (used by login autostart) to poll briefly while Docker starts on boot.
 set -euo pipefail
 
+if [[ "${EUID}" -eq 0 ]]; then
+  if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
+    exec sudo -u "${SUDO_USER}" -H env \
+      DISPLAY="${DISPLAY:-:0}" \
+      XAUTHORITY="${XAUTHORITY:-}" \
+      DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/$(id -u "${SUDO_USER}")/bus}" \
+      "$0" "$@"
+  fi
+  echo "Run as the desktop user (without sudo): ./open-admin.sh" >&2
+  exit 1
+fi
+
 ENV_FILE="${HALLSPEAK_ENV_FILE:-/opt/hallspeak/.env}"
 PINNED_IP="$(awk -F= '/^PUBLIC_ADDRESS=/{gsub(/[[:space:]"'\'']/,"",$2); print $2; exit}' "${ENV_FILE}" 2>/dev/null || true)"
 BROWSER="${HALLSPEAK_BROWSER:-firefox}"

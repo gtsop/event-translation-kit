@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Guest QR Code
+Comment=Generate a printable guest QR code with no browser security warning
+Exec=/opt/hallspeak/scripts/guest-qr.sh
+Icon=emblem-shared
+Terminal=false
+Categories=Utility;
+StartupNotify=true

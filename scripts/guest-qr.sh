@@ -1,7 +1,26 @@
 #!/usr/bin/env bash
-# Simple desktop helper: asks for the Event PIN and creates a guest QR code
+# Desktop helper: asks for the Event PIN and creates a guest QR code
 # using plain HTTP (http://10.10.10.10/events/<PIN>) so phones get no TLS warning.
 set -euo pipefail
+
+if [[ "${EUID}" -eq 0 ]]; then
+  if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
+    exec sudo -u "${SUDO_USER}" -H env \
+      DISPLAY="${DISPLAY:-:0}" \
+      XAUTHORITY="${XAUTHORITY:-}" \
+      DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/$(id -u "${SUDO_USER}")/bus}" \
+      "$0" "$@"
+  fi
+  echo "Run as the desktop user (without sudo): ./guest-qr.sh" >&2
+  exit 1
+fi
+
+for bin in zenity qrencode; do
+  if ! command -v "${bin}" >/dev/null 2>&1; then
+    echo "Error: '${bin}' is not installed. Run 'sudo ./install.sh' or 'sudo ./harden.sh'." >&2
+    exit 1
+  fi
+done
 
 ENV_FILE="${HALLSPEAK_ENV_FILE:-/opt/hallspeak/.env}"
 SERVER_IP="$(awk -F= '/^PUBLIC_ADDRESS=/{gsub(/[[:space:]"'\'']/,"",$2); print $2; exit}' "${ENV_FILE}" 2>/dev/null || true)"

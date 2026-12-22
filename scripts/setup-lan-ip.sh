@@ -21,7 +21,13 @@ if [[ -z "${ETH_DEV}" ]]; then
   exit 1
 fi
 
-HALLSPEAK_IP="${HALLSPEAK_IP:-10.10.10.10}"
+ENV_FILE="${HALLSPEAK_ENV_FILE:-/opt/hallspeak/.env}"
+STATIC_CFG="$(awk -F= '/^HALLSPEAK_STATIC_CONFIG=/{gsub(/[[:space:]"'\'']/,"",$2); print $2; exit}' "${ENV_FILE}" 2>/dev/null || true)"
+ENV_IP=""
+if [[ "${STATIC_CFG}" == "1" ]]; then
+  ENV_IP="$(awk -F= '/^PUBLIC_ADDRESS=/{gsub(/[[:space:]"'\'']/,"",$2); print $2; exit}' "${ENV_FILE}" 2>/dev/null || true)"
+fi
+HALLSPEAK_IP="${HALLSPEAK_IP:-${ENV_IP:-10.10.10.10}}"
 CMD="${1:-status}"
 
 if [[ "${CMD}" == "status" || "${CMD}" == "-h" || "${CMD}" == "--help" ]]; then
@@ -47,7 +53,7 @@ case "${CMD}" in
   ar750|--ar750)
     ADD_CIDR="192.168.8.100/24"
     TARGET_IP="192.168.8.1"
-    NOTE="Plug Ethernet into AR750 LAN1 (not WAN), then open: http://192.168.8.1"
+    NOTE="Plug Ethernet into AR750 LAN1 (not WAN), then open http://192.168.8.1 (or run 'sudo ./configure-ar750.sh' for full headless setup)."
     ;;
   wa1201|--wa1201|ap|--ap)
     ADD_CIDR="192.168.0.100/24"

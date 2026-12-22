@@ -5,13 +5,58 @@
 #   sudo ./debug-crash.sh --setup-only  # only ensure persistent journal is enabled
 set -euo pipefail
 
+SETUP_ONLY=0
+case "${1:-}" in
+  "")
+    ;;
+  --setup-only)
+    SETUP_ONLY=1
+    ;;
+  -h|--help)
+    sed -n '2,5p' "$0" | sed 's/^# \?//'
+    exit 0
+    ;;
+  *)
+    echo "Unknown option: $1 (use --setup-only or --help)" >&2
+    exit 1
+    ;;
+esac
+
 if [[ "${EUID}" -ne 0 ]]; then
-  echo "Run as root: sudo ./debug-crash.sh" >&2
+  echo "Run as root: sudo $0 $*" >&2
   exit 1
 fi
 
-SETUP_ONLY=0
-[[ "${1:-}" == "--setup-only" ]] && SETUP_ONLY=1
+ensure_persistent_journal() {
+  mkdir -p /var/log/journal /etc/systemd/journald.conf.d
+  systemd-tmpfiles --create --prefix /var/log/journal >/dev/null 2>&1 || true
+
+  local journal_conf=/etc/systemd/journald.conf.d/99-hallspeak-persist.conf
+  local tmp_jconf
+  tmp_jconf="$(mktemp)"
+  cat >"${tmp_jconf}" <<'EOF'
+[Journal]
+Storage=persistent
+SystemMaxUse=200M
+EOF
+  chmod 0644 "${tmp_jconf}"
+  if [[ -f "${journal_conf}" ]] && cmp -s "${tmp_jconf}" "${journal_conf}"; then
+    rm -f "${tmp_jconf}"
+    echo "Persistent journal already configured (/var/log/journal, max 200M)."
+  else
+    cat "${tmp_jconf}" >"${journal_conf}"
+    chmod 0644 "${journal_conf}"
+    rm -f "${tmp_jconf}"
+    systemctl restart systemd-journald
+    echo "Configured persistent journal (/var/log/journal, max 200M)."
+  fi
+}
+
+if (( SETUP_ONLY == 1 )); then
+  ensure_persistent_journal
+  journalctl --list-boots 2>/dev/null || true
+  exit 0
+fi
 
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 OUT_DIR="${CRASH_REPORT_DIR:-/var/tmp/hallspeak-crash-${STAMP}}"
@@ -32,35 +77,9 @@ log "Kernel:   $(uname -a)"
 log "Uptime:   $(uptime)"
 
 section "1. Persistent journal (so the next panic survives reboot)"
-mkdir -p /var/log/journal /etc/systemd/journald.conf.d
-systemd-tmpfiles --create --prefix /var/log/journal >/dev/null 2>&1 || true
-
-JOURNAL_CONF=/etc/systemd/journald.conf.d/99-hallspeak-persist.conf
-tmp_jconf="$(mktemp)"
-cat >"${tmp_jconf}" <<'EOF'
-[Journal]
-Storage=persistent
-SystemMaxUse=200M
-EOF
-chmod 0644 "${tmp_jconf}"
-if [[ -f "${JOURNAL_CONF}" ]] && cmp -s "${tmp_jconf}" "${JOURNAL_CONF}"; then
-  rm -f "${tmp_jconf}"
-  log "Persistent journal already configured."
-else
-  mv "${tmp_jconf}" "${JOURNAL_CONF}"
-  systemctl restart systemd-journald
-  log "Configured persistent journal (/var/log/journal, max ~200M)."
-fi
+ensure_persistent_journal | tee -a "${REPORT}"
 log "Boots known to journalctl:"
 journalctl --list-boots 2>/dev/null | tee -a "${REPORT}" || log "(journalctl --list-boots unavailable)"
-
-if [[ "${SETUP_ONLY}" -eq 1 ]]; then
-  section "Setup only — done"
-  log "Next panic: photograph the screen, reboot, then run: sudo $0"
-  log "Also check: ls /sys/fs/pstore"
-  echo "Setup complete. Report stub: ${REPORT}"
-  exit 0
-fi
 
 section "2. Previous boot — kernel log (Oops / BUG / panic / Call Trace)"
 if journalctl -k -b -1 --no-pager >"${OUT_DIR}/kernel-prev-boot.log" 2>/dev/null && [[ -s "${OUT_DIR}/kernel-prev-boot.log" ]]; then
@@ -142,8 +161,23 @@ log ""
 log "If the machine hard-froze with a dump on screen: photograph it before reboot."
 log "After the next crash: sudo $0"
 
-APP_USER="${SUDO_USER:-$(logname 2>/dev/null || true)}"
-if [[ -n "${APP_USER}" && "${APP_USER}" != "root" ]] && id "${APP_USER}" >/dev/null 2>&1; then
+resolve_app_user() {
+  local candidate
+  for candidate in \
+    "${SUDO_USER:-}" \
+    "$(logname 2>/dev/null || true)" \
+    "$(awk -F= '/^autologin-user=/{print $2; exit}' /etc/lightdm/lightdm.conf.d/50-hallspeak-autologin.conf 2>/dev/null || true)" \
+    "$(getent passwd | awk -F: '$3 >= 1000 && $3 < 60000 {print $1; exit}')"
+  do
+    if [[ -n "${candidate}" && "${candidate}" != "root" ]] && id "${candidate}" >/dev/null 2>&1; then
+      printf '%s\n' "${candidate}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+if APP_USER="$(resolve_app_user)"; then
   APP_HOME="$(getent passwd "${APP_USER}" | cut -d: -f6 || true)"
   if [[ -n "${APP_HOME}" && -d "${APP_HOME}/Desktop" ]]; then
     DEST="${APP_HOME}/Desktop/hallspeak-crash-${STAMP}"

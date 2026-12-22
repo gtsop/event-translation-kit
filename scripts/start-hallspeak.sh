@@ -16,9 +16,10 @@ if [[ ! -f "${ENV_FILE}" ]]; then
 fi
 
 STATIC_CONFIG="$(awk -F= '/^HALLSPEAK_STATIC_CONFIG=/{gsub(/[[:space:]"'\'']/,"",$2); print $2; exit}' "${ENV_FILE}" 2>/dev/null || true)"
+CADDY_CHANGED=0
 
 if [[ "${STATIC_CONFIG}" != "1" ]]; then
-  # Dynamic DHCP mode (before harden.sh pins static config): wait up to ~2 minutes for IPv4 and rewrite Caddyfile.
+  # Dynamic DHCP mode (before harden.sh pins static config): wait up to ~2 minutes for IPv4 and sync Caddyfile.
   for _ in $(seq 1 60); do
     if HALLSPEAK_ENV_FILE="${ENV_FILE}" "${DETECT}"; then
       break
@@ -32,7 +33,8 @@ if [[ "${STATIC_CONFIG}" != "1" ]]; then
   fi
 
   IP="$(awk -F= '/^PUBLIC_ADDRESS=/{gsub(/[[:space:]"'\'']/,"",$2); print $2; exit}' "${ENV_FILE}")"
-  cat >"${APP_DIR}/Caddyfile" <<EOF
+  tmp_caddy="$(mktemp)"
+  cat >"${tmp_caddy}" <<EOF
 {
 	auto_https disable_redirects
 	local_certs
@@ -47,6 +49,11 @@ http://127.0.0.1, http://${IP} {
 	reverse_proxy 127.0.0.1:3000
 }
 EOF
+  if [[ ! -f "${APP_DIR}/Caddyfile" ]] || ! cmp -s "${tmp_caddy}" "${APP_DIR}/Caddyfile"; then
+    cat "${tmp_caddy}" >"${APP_DIR}/Caddyfile"
+    CADDY_CHANGED=1
+  fi
+  rm -f "${tmp_caddy}"
 else
   # Fixed field-kit mode: keep /opt/hallspeak/.env and /opt/hallspeak/Caddyfile untouched.
   if ! grep -qE '^PUBLIC_ADDRESS=.+$' "${ENV_FILE}"; then
@@ -64,4 +71,9 @@ for cname in hallspeak hallspeak-caddy; do
   fi
 done
 
-exec docker compose -f "${APP_DIR}/compose.yaml" --env-file "${ENV_FILE}" up -d --remove-orphans
+EXTRA_FLAGS=()
+if (( CADDY_CHANGED == 1 )); then
+  EXTRA_FLAGS+=(--force-recreate)
+fi
+
+exec docker compose -f "${APP_DIR}/compose.yaml" --env-file "${ENV_FILE}" up -d "${EXTRA_FLAGS[@]}" --remove-orphans

@@ -67,7 +67,7 @@ trust_desktop_file() {
 
 echo "==> Ensuring base packages"
 ensure_packages \
-  ca-certificates curl gnupg avahi-daemon \
+  ca-certificates curl gnupg \
   apt-transport-https software-properties-common \
   firefox network-manager network-manager-gnome
 
@@ -120,9 +120,6 @@ fi
 systemctl unmask docker.service docker.socket 2>/dev/null || true
 systemctl enable --now docker
 systemctl enable --now NetworkManager || true
-if [[ "${STATIC_CONFIG}" != "1" ]]; then
-  systemctl enable --now avahi-daemon || true
-fi
 
 echo "==> Hostname hallspeak"
 hostnamectl set-hostname hallspeak
@@ -218,7 +215,7 @@ Installed / verified Hallspeak server on X201.
 
   Desktop: XFCE (auto-login as ${APP_USER})
   Shortcut on the Desktop: "Hallspeak Admin"
-  URL: https://${IP}/ (or https://localhost/)
+  Admin URL: https://${IP}/admin (or https://127.0.0.1/admin)
 
   Wipe for a fresh hall:  sudo ${APP_DIR}/scripts/wipe-event-data.sh
 EOF

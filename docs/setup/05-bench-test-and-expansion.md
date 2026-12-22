@@ -13,7 +13,7 @@ Assemble the kit on the bench, create the Hallspeak admin account (so operators 
 
 ## 2. Create the admin account
 
-1. Once Firefox opens **`https://10.10.10.10/`** (or launch **Hallspeak Admin** from the Desktop), click **Advanced → Accept the Risk and Continue** — Firefox saves the exception permanently.
+1. Once Firefox opens **`https://10.10.10.10/admin`** (or launch **Hallspeak Admin** from the Desktop), click **Advanced → Accept the Risk and Continue** — Firefox saves the exception permanently.
 2. Complete the administrator setup wizard and record the credentials on the operator card.
 3. Create a test Event, add one Channel (e.g. `English`), and toggle both **Enabled**.
 4. Launch **Guest QR Code** from the Desktop, enter the 6-digit Event PIN, and verify `Guest-QR-<PIN>.png` opens.

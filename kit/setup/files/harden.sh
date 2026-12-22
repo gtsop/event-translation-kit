@@ -150,11 +150,9 @@ EOF
   trust_desktop_file "${APP_HOME}/Desktop/hallspeak-guest-qr.desktop" "${APP_USER}" "${uid}"
 fi
 
-echo "==> Ensuring /etc/hosts entry for hallspeak.lan"
+# Clean up any legacy hallspeak.lan entry added by older scripts
 if grep -qE '[[:space:]]hallspeak\.lan([[:space:]]|$)' /etc/hosts; then
-  sed -i -E "s/^.*[[:space:]]hallspeak\.lan([[:space:]]|$).*/${HALLSPEAK_IP}\thallspeak.lan/" /etc/hosts
-else
-  printf '%s\thallspeak.lan\n' "${HALLSPEAK_IP}" >>/etc/hosts
+  sed -i -E '/[[:space:]]hallspeak\.lan([[:space:]]|$)/d' /etc/hosts
 fi
 
 echo "==> Disabling lid-close and idle suspend"
@@ -303,7 +301,7 @@ fi
 
 healthy=0
 for _ in $(seq 1 15); do
-  if curl -skf --max-time 2 "https://127.0.0.1/" >/dev/null 2>&1; then
+  if curl -skf --max-time 2 "https://127.0.0.1/api/version" >/dev/null 2>&1; then
     healthy=1
     break
   fi
@@ -311,7 +309,7 @@ for _ in $(seq 1 15); do
 done
 
 if (( healthy == 0 )); then
-  echo "Warning: https://127.0.0.1/ did not respond within 15s. Container status:" >&2
+  echo "Warning: https://127.0.0.1/api/version did not respond within 15s. Container status:" >&2
   docker ps -a >&2 || true
   docker logs --tail 25 hallspeak >&2 || true
   docker logs --tail 25 hallspeak-caddy >&2 || true
@@ -324,7 +322,7 @@ WIFI_MSG="ENABLED (debug mode — set HALLSPEAK_DISABLE_WIFI=1 to lock down)"
 cat <<EOF
 
 X201 configuration converged and verified.
-- Hallspeak HTTPS healthy at https://${HALLSPEAK_IP}/ and https://localhost/
+- Hallspeak Admin ready at https://${HALLSPEAK_IP}/admin (and https://127.0.0.1/admin)
 - Ethernet pinned to ${HALLSPEAK_IP}/24 (active with or without cable; does not hijack Wi-Fi route)
 - Wi-Fi: ${WIFI_MSG}
 - Desktop shortcuts ready: "Hallspeak Admin" and "Guest QR Code"

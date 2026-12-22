@@ -31,4 +31,4 @@ fi
 echo "Starting Hallspeak (setup wizard open again)..."
 systemctl restart hallspeak.service
 
-echo "Done. Open https://${IP}/ to create the admin account."
+echo "Done. Open https://${IP}/admin to create the admin account."

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Desktop helper: open the Hallspeak admin UI in Firefox.
+# Desktop helper: open the Hallspeak admin UI (/admin) in Firefox.
 # Pass --wait (used by login autostart) to poll briefly while Docker starts on boot.
 set -euo pipefail
 
@@ -9,7 +9,7 @@ BROWSER="${HALLSPEAK_BROWSER:-firefox}"
 
 if [[ "${1:-}" == "--wait" ]]; then
   for _ in $(seq 1 15); do
-    if curl -skf --max-time 1 "https://127.0.0.1/" >/dev/null 2>&1; then
+    if curl -skf --max-time 1 "https://127.0.0.1/api/version" >/dev/null 2>&1; then
       break
     fi
     sleep 1
@@ -19,9 +19,9 @@ fi
 if [[ -n "${HALLSPEAK_ADMIN_URL:-}" ]]; then
   URL="${HALLSPEAK_ADMIN_URL}"
 elif [[ -n "${PINNED_IP}" ]] && ip -4 -o addr show 2>/dev/null | grep -Fq " ${PINNED_IP}/"; then
-  URL="https://${PINNED_IP}/"
+  URL="https://${PINNED_IP}/admin"
 else
-  URL="https://localhost/"
+  URL="https://127.0.0.1/admin"
 fi
 
 exec "${BROWSER}" --new-window "${URL}"

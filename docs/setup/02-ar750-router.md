@@ -34,10 +34,7 @@ With `WAN` unplugged, phones still query OS connectivity-check domains; `no-reso
 In LuCI (`http://192.168.8.1/cgi-bin/luci`):
 
 1. **Network → DHCP and DNS**:
-   - **General Settings**:
-     - Local server: `/lan/` · Local domain: `lan`
-     - Enable **Domain required** and **Bogus private reverse lookups**
-     - **Addresses**: add `/hallspeak.lan/10.10.10.10` *(plus `/hall.example.com/10.10.10.10` if using a custom certificate; never add wildcard `/#/10.10.10.10`, which triggers OS captive-portal mini-browsers that suspend audio)*
+   - **General Settings**: enable **Bogus private reverse lookups** (do not add any wildcard `/#/...` address entries — spoofing all domains triggers OS captive-portal mini-browsers that suspend audio).
    - **Resolv and Hosts Files**: enable **Ignore resolve file** (`no-resolv`).
    - **Save & Apply**.
 2. **Network → Interfaces → LAN → Edit → DHCP Server → IPv6 Settings**: set Router Advertisement and DHCPv6 to **Disabled** → **Save & Apply**.

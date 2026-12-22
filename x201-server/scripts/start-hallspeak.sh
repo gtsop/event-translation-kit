@@ -38,12 +38,12 @@ if [[ "${STATIC_CONFIG}" != "1" ]]; then
 	local_certs
 }
 
-https://hallspeak.local, https://hallspeak.lan, https://localhost, https://127.0.0.1, https://${IP} {
+https://127.0.0.1, https://${IP} {
 	tls internal
 	reverse_proxy 127.0.0.1:3000
 }
 
-http://hallspeak.local, http://hallspeak.lan, http://localhost, http://127.0.0.1, http://${IP} {
+http://127.0.0.1, http://${IP} {
 	reverse_proxy 127.0.0.1:3000
 }
 EOF

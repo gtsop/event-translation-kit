@@ -5,10 +5,17 @@ set -euo pipefail
 APP_DIR="${HALLSPEAK_APP_DIR:-/opt/hallspeak}"
 ENV_FILE="${APP_DIR}/.env"
 DETECT="${APP_DIR}/scripts/detect-public-address.sh"
+export COMPOSE_PROJECT_NAME=hallspeak
 
+mkdir -p "${APP_DIR}/data"
 cd "${APP_DIR}"
 
-STATIC_CONFIG="$(awk -F= '/^HALLSPEAK_STATIC_CONFIG=/{print $2; exit}' "${ENV_FILE}" 2>/dev/null || true)"
+if [[ ! -f "${ENV_FILE}" ]]; then
+  echo "start-hallspeak: missing ${ENV_FILE}; re-run install.sh or harden.sh" >&2
+  exit 1
+fi
+
+STATIC_CONFIG="$(awk -F= '/^HALLSPEAK_STATIC_CONFIG=/{gsub(/[[:space:]"'\'']/,"",$2); print $2; exit}' "${ENV_FILE}" 2>/dev/null || true)"
 
 if [[ "${STATIC_CONFIG}" != "1" ]]; then
   # Dynamic DHCP mode (before harden.sh pins static config): wait up to ~2 minutes for IPv4 and rewrite Caddyfile.
@@ -24,19 +31,19 @@ if [[ "${STATIC_CONFIG}" != "1" ]]; then
     exit 1
   fi
 
-  IP="$(awk -F= '/^PUBLIC_ADDRESS=/{print $2; exit}' "${ENV_FILE}")"
+  IP="$(awk -F= '/^PUBLIC_ADDRESS=/{gsub(/[[:space:]"'\'']/,"",$2); print $2; exit}' "${ENV_FILE}")"
   cat >"${APP_DIR}/Caddyfile" <<EOF
 {
 	auto_https disable_redirects
 	local_certs
 }
 
-https://hallspeak.local, https://hallspeak.lan, https://localhost, https://${IP} {
+https://hallspeak.local, https://hallspeak.lan, https://localhost, https://127.0.0.1, https://${IP} {
 	tls internal
 	reverse_proxy 127.0.0.1:3000
 }
 
-http://hallspeak.local, http://hallspeak.lan, http://localhost, http://${IP} {
+http://hallspeak.local, http://hallspeak.lan, http://localhost, http://127.0.0.1, http://${IP} {
 	reverse_proxy 127.0.0.1:3000
 }
 EOF
@@ -47,5 +54,14 @@ else
     exit 1
   fi
 fi
+
+# Heal conflicting container names if someone previously started Compose from another directory.
+for cname in hallspeak hallspeak-caddy; do
+  proj="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project" }}' "${cname}" 2>/dev/null || true)"
+  if [[ -n "${proj}" && "${proj}" != "${COMPOSE_PROJECT_NAME}" ]]; then
+    echo "start-hallspeak: removing conflicting container ${cname} from project '${proj}'"
+    docker rm -f "${cname}" >/dev/null 2>&1 || true
+  fi
+done
 
 exec docker compose -f "${APP_DIR}/compose.yaml" --env-file "${ENV_FILE}" up -d --remove-orphans

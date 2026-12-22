@@ -1,25 +1,27 @@
 #!/usr/bin/env bash
-# Desktop helper: wait until Hallspeak answers, then open the admin UI.
+# Desktop helper: open the Hallspeak admin UI in Firefox.
+# Pass --wait (used by login autostart) to poll briefly while Docker starts on boot.
 set -euo pipefail
 
 ENV_FILE="${HALLSPEAK_ENV_FILE:-/opt/hallspeak/.env}"
-PINNED_IP="$(awk -F= '/^PUBLIC_ADDRESS=/{print $2; exit}' "${ENV_FILE}" 2>/dev/null || true)"
+PINNED_IP="$(awk -F= '/^PUBLIC_ADDRESS=/{gsub(/[[:space:]"'\'']/,"",$2); print $2; exit}' "${ENV_FILE}" 2>/dev/null || true)"
+BROWSER="${HALLSPEAK_BROWSER:-firefox}"
+
+if [[ "${1:-}" == "--wait" ]]; then
+  for _ in $(seq 1 15); do
+    if curl -skf --max-time 1 "https://127.0.0.1/" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 1
+  done
+fi
 
 if [[ -n "${HALLSPEAK_ADMIN_URL:-}" ]]; then
   URL="${HALLSPEAK_ADMIN_URL}"
-elif [[ -n "${PINNED_IP}" ]]; then
+elif [[ -n "${PINNED_IP}" ]] && ip -4 -o addr show 2>/dev/null | grep -Fq " ${PINNED_IP}/"; then
   URL="https://${PINNED_IP}/"
 else
-  URL="https://127.0.0.1/"
+  URL="https://localhost/"
 fi
-
-BROWSER="${HALLSPEAK_BROWSER:-firefox}"
-
-for _ in $(seq 1 90); do
-  if curl -skf --max-time 2 "${URL}" >/dev/null 2>&1; then
-    break
-  fi
-  sleep 2
-done
 
 exec "${BROWSER}" --new-window "${URL}"

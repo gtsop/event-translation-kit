@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ENV_FILE="${HALLSPEAK_ENV_FILE:-/opt/hallspeak/.env}"
-SERVER_IP="$(awk -F= '/^PUBLIC_ADDRESS=/{print $2; exit}' "${ENV_FILE}" 2>/dev/null || echo "10.10.10.10")"
+SERVER_IP="$(awk -F= '/^PUBLIC_ADDRESS=/{gsub(/[[:space:]"'\'']/,"",$2); print $2; exit}' "${ENV_FILE}" 2>/dev/null || true)"
 SERVER_IP="${SERVER_IP:-10.10.10.10}"
 
 PIN="$(zenity --entry \
@@ -29,5 +29,8 @@ mkdir -p "${OUT_DIR}"
 OUT_FILE="${OUT_DIR}/Guest-QR-${PIN}.png"
 URL="http://${SERVER_IP}/events/${PIN}"
 
-qrencode -s 14 -m 4 -o "${OUT_FILE}" "${URL}"
+tmp_png="$(mktemp "${OUT_DIR}/.Guest-QR-${PIN}.XXXXXX.png")"
+qrencode -s 14 -m 4 -o "${tmp_png}" "${URL}"
+chmod 644 "${tmp_png}"
+mv -f "${tmp_png}" "${OUT_FILE}"
 xdg-open "${OUT_FILE}" >/dev/null 2>&1 &

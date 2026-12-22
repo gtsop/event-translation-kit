@@ -5,7 +5,7 @@ set -euo pipefail
 ENV_FILE="${HALLSPEAK_ENV_FILE:-/opt/hallspeak/.env}"
 IFACE_IP=""
 
-# Default-route source address (works with Ethernet or Wi‑Fi).
+# Default-route source address (works with Ethernet or Wi-Fi).
 IFACE_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "src") { print $(i + 1); exit }}' || true)"
 
 if [[ -z "${IFACE_IP}" ]]; then
@@ -31,7 +31,8 @@ awk -v ip="${IFACE_IP}" '
   { print }
   END { if (!done) print "PUBLIC_ADDRESS=" ip }
 ' "${ENV_FILE}" >"${tmp}"
+chown --reference="${ENV_FILE}" "${tmp}" 2>/dev/null || true
+chmod --reference="${ENV_FILE}" "${tmp}" 2>/dev/null || chmod 644 "${tmp}"
 mv "${tmp}" "${ENV_FILE}"
-chmod 644 "${ENV_FILE}"
 
 echo "detect-public-address: PUBLIC_ADDRESS=${IFACE_IP}"

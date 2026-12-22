@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
-# Add or clear a temporary IPv4 address on the X201's Ethernet port so you can reach
-# factory-reset devices (GL-AR750 at 192.168.8.1, TL-WA1201 at 192.168.0.254) without
-# losing 10.10.10.10/24 or breaking Wi-Fi internet.
+# Add or clear a temporary IPv4 address on the laptop's Ethernet port so you can reach
+# factory-default router or WAP interfaces without losing 10.10.10.10/24 or breaking Wi-Fi internet.
 #
 # Usage:
-#   sudo ./setup-lan-ip.sh ar750                   # add 192.168.8.100/24 & ping 192.168.8.1
-#   sudo ./setup-lan-ip.sh wa1201                  # add 192.168.0.100/24 & ping 192.168.0.254
+#   sudo ./setup-lan-ip.sh router                  # add selected router's factory subnet & ping factory IP
+#   sudo ./setup-lan-ip.sh wap                     # add selected WAP's factory subnet & ping factory IP
 #   sudo ./setup-lan-ip.sh 192.168.1.100/24 [IP]   # add custom CIDR (& optionally ping IP)
 #   sudo ./setup-lan-ip.sh reset                   # remove extra Ethernet IPs, keep 10.10.10.10/24
 #   sudo ./setup-lan-ip.sh status                  # show current Ethernet IPv4 addresses
 set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib/hardware.sh
+source "${SCRIPT_DIR}/lib/hardware.sh"
 
 ETH_DEV="$(nmcli -t -f DEVICE,TYPE device status 2>/dev/null | awk -F: '$2=="ethernet"{print $1; exit}' || true)"
 if [[ -z "${ETH_DEV}" ]]; then
@@ -36,8 +39,8 @@ if [[ "${CMD}" == "status" || "${CMD}" == "-h" || "${CMD}" == "--help" ]]; then
   cat <<'EOF'
 
 Usage:
-  sudo ./setup-lan-ip.sh ar750                  # GL-AR750 factory UI  (http://192.168.8.1)
-  sudo ./setup-lan-ip.sh wa1201                 # TL-WA1201 factory UI (http://192.168.0.254)
+  sudo ./setup-lan-ip.sh router                 # selected router factory subnet
+  sudo ./setup-lan-ip.sh wap                    # selected WAP factory subnet
   sudo ./setup-lan-ip.sh <IP/MASK> [TARGET_IP]  # custom subnet
   sudo ./setup-lan-ip.sh reset                  # remove temporary setup IPs
 EOF
@@ -49,16 +52,24 @@ if [[ "${EUID}" -ne 0 ]]; then
   exit 1
 fi
 
+ADD_CIDR=""
+TARGET_IP=""
+NOTE=""
+
 case "${CMD}" in
-  ar750|--ar750)
-    ADD_CIDR="192.168.8.100/24"
-    TARGET_IP="192.168.8.1"
-    NOTE="Plug Ethernet into AR750 LAN1 (not WAN), then open http://192.168.8.1 (or run 'sudo ./configure-ar750.sh' for full headless setup)."
+  router|--router)
+    MODEL="$(ensure_single_category_model router "${2:-}" 0 0)"
+    load_driver router "${MODEL}"
+    ADD_CIDR="${ROUTER_FACTORY_SETUP_CIDR}"
+    TARGET_IP="${ROUTER_FACTORY_IP}"
+    NOTE="Plug Ethernet into ${DRIVER_NAME} ${ROUTER_LAN_PORT_LABEL:-LAN} (not WAN), then open http://${TARGET_IP} (or run 'sudo ./configure-router.sh')."
     ;;
-  wa1201|--wa1201|ap|--ap)
-    ADD_CIDR="192.168.0.100/24"
-    TARGET_IP="192.168.0.254"
-    NOTE="Plug Ethernet into TL-WA1201, then open: http://192.168.0.254"
+  wap|--wap|ap|--ap)
+    MODEL="$(ensure_single_category_model wap "${2:-}" 0 0)"
+    load_driver wap "${MODEL}"
+    ADD_CIDR="${WAP_FACTORY_SETUP_CIDR}"
+    TARGET_IP="${WAP_FACTORY_IP}"
+    NOTE="Plug Ethernet into ${DRIVER_NAME}, then open: http://${TARGET_IP}"
     ;;
   reset|clear|--reset|--clear)
     while read -r cidr; do
@@ -78,9 +89,22 @@ case "${CMD}" in
     NOTE="Added ${ADD_CIDR} on ${ETH_DEV}."
     ;;
   *)
-    echo "Unknown argument: ${CMD}" >&2
-    echo "Use: ar750 | wa1201 | reset | status | <IP/MASK>" >&2
-    exit 1
+    # Allow passing a known router or wap driver ID directly
+    if driver_exists router "${CMD#--}"; then
+      load_driver router "${CMD#--}"
+      ADD_CIDR="${ROUTER_FACTORY_SETUP_CIDR}"
+      TARGET_IP="${ROUTER_FACTORY_IP}"
+      NOTE="Plug Ethernet into ${DRIVER_NAME} ${ROUTER_LAN_PORT_LABEL:-LAN} (not WAN), then open http://${TARGET_IP}."
+    elif driver_exists wap "${CMD#--}"; then
+      load_driver wap "${CMD#--}"
+      ADD_CIDR="${WAP_FACTORY_SETUP_CIDR}"
+      TARGET_IP="${WAP_FACTORY_IP}"
+      NOTE="Plug Ethernet into ${DRIVER_NAME}, then open: http://${TARGET_IP}"
+    else
+      echo "Unknown argument: ${CMD}" >&2
+      echo "Use: router | wap | reset | status | <IP/MASK>" >&2
+      exit 1
+    fi
     ;;
 esac
 
@@ -95,7 +119,7 @@ if [[ -n "${TARGET_IP}" ]]; then
   if ping -I "${ETH_DEV}" -c 2 -W 1 "${TARGET_IP}"; then
     echo "Reachable: ${TARGET_IP}"
   else
-    echo "No ping reply yet from ${TARGET_IP} — check power and Ethernet port." >&2
+    echo "No ping reply yet from ${TARGET_IP}; check power and Ethernet port." >&2
   fi
 fi
 

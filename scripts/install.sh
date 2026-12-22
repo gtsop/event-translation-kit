@@ -1,16 +1,72 @@
 #!/usr/bin/env bash
-# Install or repair the base Hallspeak + Caddy + XFCE desktop setup on the X201 SSD.
+# Install or repair the base Hallspeak + Caddy + XFCE desktop setup on the kit laptop.
+# Prompts for supported kit hardware on first run (saved to /opt/hallspeak/hardware.conf).
 # Safe to run multiple times; preserves existing /opt/hallspeak/data and any harden.sh static config.
+#
+# Usage:
+#   sudo ./install.sh [--reselect] [--yes] [--laptop ID] [--router ID] [--wap ID] [--switch ID]
 set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+CONF_DIR="${SCRIPT_DIR}/config"
+APP_DIR=/opt/hallspeak
+
+# shellcheck source=scripts/lib/hardware.sh
+source "${SCRIPT_DIR}/lib/hardware.sh"
+
+RESELECT=0
+AUTO_YES=0
+CLI_LAPTOP=""
+CLI_ROUTER=""
+CLI_WAP=""
+CLI_SWITCH=""
+
+while (( $# > 0 )); do
+  case "$1" in
+    --reselect)
+      RESELECT=1
+      shift
+      ;;
+    -y|--yes|--non-interactive)
+      AUTO_YES=1
+      shift
+      ;;
+    --laptop)
+      CLI_LAPTOP="${2:?--laptop requires a driver ID}"
+      shift 2
+      ;;
+    --router)
+      CLI_ROUTER="${2:?--router requires a driver ID}"
+      shift 2
+      ;;
+    --wap)
+      CLI_WAP="${2:?--wap requires a driver ID}"
+      shift 2
+      ;;
+    --switch)
+      CLI_SWITCH="${2:?--switch requires a driver ID}"
+      shift 2
+      ;;
+    -h|--help)
+      sed -n '2,7p' "$0" | sed 's/^# \?//'
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1 (try --help)" >&2
+      exit 1
+      ;;
+  esac
+done
 
 if [[ "${EUID}" -ne 0 ]]; then
   echo "Run as root: sudo ./install.sh" >&2
   exit 1
 fi
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CONF_DIR="${SCRIPT_DIR}/config"
-APP_DIR=/opt/hallspeak
+ensure_hardware_selection "${RESELECT}" "${AUTO_YES}" "${CLI_LAPTOP}" "${CLI_ROUTER}" "${CLI_WAP}" "${CLI_SWITCH}"
+load_driver laptop "${LAPTOP_MODEL}"
+LAPTOP_NAME="${DRIVER_NAME}"
 
 resolve_app_user() {
   local candidate
@@ -42,8 +98,9 @@ pkg_installed() {
 }
 
 ensure_packages() {
-  local missing=()
+  local missing=() pkg
   for pkg in "$@"; do
+    [[ -n "${pkg}" ]] || continue
     if [[ "${pkg}" == "firefox" ]] && command -v firefox >/dev/null 2>&1; then
       continue
     fi
@@ -85,11 +142,12 @@ trust_desktop_file() {
 }
 
 echo "==> Ensuring base packages"
+# shellcheck disable=SC2086
 ensure_packages \
   ca-certificates curl gnupg python3 \
   apt-transport-https software-properties-common \
   firefox network-manager network-manager-gnome \
-  qrencode zenity
+  qrencode zenity ${LAPTOP_EXTRA_PACKAGES:-}
 
 echo "==> Ensuring lightweight desktop (XFCE)"
 if ! pkg_installed lightdm && ! pkg_installed gdm3; then
@@ -150,15 +208,25 @@ else
 fi
 
 echo "==> Syncing /opt/hallspeak"
-mkdir -p "${APP_DIR}/scripts" "${APP_DIR}/data" "${APP_DIR}/desktop"
+mkdir -p "${APP_DIR}/scripts/lib" "${APP_DIR}/hardware" "${APP_DIR}/data" "${APP_DIR}/desktop"
 cat "${CONF_DIR}/compose.yaml" >"${APP_DIR}/compose.yaml"
 if [[ "${STATIC_CONFIG}" != "1" || ! -f "${APP_DIR}/Caddyfile" ]]; then
   cat "${CONF_DIR}/Caddyfile.base" >"${APP_DIR}/Caddyfile"
 fi
-for helper in start-hallspeak.sh detect-public-address.sh open-admin.sh guest-qr.sh wipe-event-data.sh enable-wifi-debug.sh setup-lan-ip.sh configure-ar750.sh debug-crash.sh; do
-  [[ -f "${SCRIPT_DIR}/${helper}" ]] && cp -f "${SCRIPT_DIR}/${helper}" "${APP_DIR}/scripts/${helper}"
-done
-chmod 755 "${APP_DIR}/scripts/"*.sh
+if [[ "${SCRIPT_DIR}" != "${APP_DIR}/scripts" ]]; then
+  rm -rf "${APP_DIR}/scripts"
+  mkdir -p "${APP_DIR}/scripts/lib"
+  cp -f "${SCRIPT_DIR}/lib/hardware.sh" "${APP_DIR}/scripts/lib/hardware.sh"
+  for helper in setup.sh start-hallspeak.sh detect-public-address.sh open-admin.sh guest-qr.sh wipe-event-data.sh enable-wifi-debug.sh setup-lan-ip.sh configure-router.sh configure-wap.sh configure-switch.sh debug-crash.sh; do
+    [[ -f "${SCRIPT_DIR}/${helper}" ]] && cp -f "${SCRIPT_DIR}/${helper}" "${APP_DIR}/scripts/${helper}"
+  done
+fi
+chmod 755 "${APP_DIR}/scripts/"*.sh "${APP_DIR}/scripts/lib/hardware.sh"
+
+if [[ -d "${REPO_ROOT}/hardware" && "${REPO_ROOT}/hardware" != "${APP_DIR}/hardware" ]]; then
+  rm -rf "${APP_DIR}/hardware"
+  cp -a "${REPO_ROOT}/hardware" "${APP_DIR}/hardware"
+fi
 cp -f "${CONF_DIR}/"*.desktop "${APP_DIR}/desktop/"
 
 if [[ ! -f "${APP_DIR}/.env" ]]; then
@@ -167,13 +235,16 @@ fi
 
 set_env_kv "${APP_DIR}/.env" "PUID" "${uid}"
 set_env_kv "${APP_DIR}/.env" "PGID" "${gid}"
+set_env_kv "${APP_DIR}/.env" "MEDIA_MAX_WORKERS" "${LAPTOP_MEDIA_MAX_WORKERS:-1}"
 if ! grep -qE '^PUBLIC_ADDRESS=.+$' "${APP_DIR}/.env"; then
   set_env_kv "${APP_DIR}/.env" "PUBLIC_ADDRESS" "127.0.0.1"
 fi
 
+driver_laptop_install "${APP_USER}" "${uid}"
+
 usermod -aG docker "${APP_USER}" || true
 chown "${APP_USER}:${APP_USER}" "${APP_DIR}" "${APP_DIR}/compose.yaml" "${APP_DIR}/Caddyfile" "${APP_DIR}/.env"
-chown -R "${APP_USER}:${APP_USER}" "${APP_DIR}/scripts" "${APP_DIR}/desktop" "${APP_DIR}/data"
+chown -R "${APP_USER}:${APP_USER}" "${APP_DIR}/scripts" "${APP_DIR}/hardware" "${APP_DIR}/desktop" "${APP_DIR}/data"
 
 echo "==> Desktop shortcuts + login autostart"
 install -d -o "${APP_USER}" -g "${APP_USER}" \
@@ -238,7 +309,7 @@ systemctl restart hallspeak.service
 IP="$(awk -F= '/^PUBLIC_ADDRESS=/{gsub(/[[:space:]"'\'']/,"",$2); print $2; exit}' "${APP_DIR}/.env")"
 cat <<EOF
 
-Installed / verified Hallspeak server on X201.
+Installed / verified Hallspeak server on laptop (${LAPTOP_NAME}).
 
   Desktop: XFCE (auto-login as ${APP_USER})
   Shortcuts on the Desktop: "Hallspeak Admin" and "Guest QR Code"

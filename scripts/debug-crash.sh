@@ -1,26 +1,37 @@
 #!/usr/bin/env bash
-# Collect evidence after an X201 kernel panic / freeze, and arm persistence for the next one.
+# Collect evidence after a laptop kernel panic / freeze, and arm persistence for the next one.
 # Safe to run multiple times:
 #   sudo ./debug-crash.sh               # arm persistent journal + collect crash report
 #   sudo ./debug-crash.sh --setup-only  # only ensure persistent journal is enabled
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib/hardware.sh
+source "${SCRIPT_DIR}/lib/hardware.sh"
+
 SETUP_ONLY=0
-case "${1:-}" in
-  "")
-    ;;
-  --setup-only)
-    SETUP_ONLY=1
-    ;;
-  -h|--help)
-    sed -n '2,5p' "$0" | sed 's/^# \?//'
-    exit 0
-    ;;
-  *)
-    echo "Unknown option: $1 (use --setup-only or --help)" >&2
-    exit 1
-    ;;
-esac
+CLI_LAPTOP=""
+
+while (( $# > 0 )); do
+  case "$1" in
+    --setup-only)
+      SETUP_ONLY=1
+      shift
+      ;;
+    --laptop)
+      CLI_LAPTOP="${2:?--laptop requires a driver ID}"
+      shift 2
+      ;;
+    -h|--help)
+      sed -n '2,5p' "$0" | sed 's/^# \?//'
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1 (use --setup-only, --laptop ID, or --help)" >&2
+      exit 1
+      ;;
+  esac
+done
 
 if [[ "${EUID}" -ne 0 ]]; then
   echo "Run as root: sudo $0 $*" >&2
@@ -58,6 +69,9 @@ if (( SETUP_ONLY == 1 )); then
   exit 0
 fi
 
+MODEL="$(ensure_single_category_model laptop "${CLI_LAPTOP}" 0 1)"
+load_driver laptop "${MODEL}"
+
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 OUT_DIR="${CRASH_REPORT_DIR:-/var/tmp/hallspeak-crash-${STAMP}}"
 mkdir -p "${OUT_DIR}"
@@ -71,8 +85,9 @@ section() {
   log "================================================================================"
 }
 
-section "Hallspeak X201 crash debug — ${STAMP}"
+section "Hallspeak laptop (${DRIVER_NAME}) crash debug: ${STAMP}"
 log "Hostname: $(hostname)"
+log "Laptop:   ${DRIVER_NAME} (${MODEL})"
 log "Kernel:   $(uname -a)"
 log "Uptime:   $(uptime)"
 
@@ -81,7 +96,7 @@ ensure_persistent_journal | tee -a "${REPORT}"
 log "Boots known to journalctl:"
 journalctl --list-boots 2>/dev/null | tee -a "${REPORT}" || log "(journalctl --list-boots unavailable)"
 
-section "2. Previous boot — kernel log (Oops / BUG / panic / Call Trace)"
+section "2. Previous boot: kernel log (Oops / BUG / panic / Call Trace)"
 if journalctl -k -b -1 --no-pager >"${OUT_DIR}/kernel-prev-boot.log" 2>/dev/null && [[ -s "${OUT_DIR}/kernel-prev-boot.log" ]]; then
   log "Wrote ${OUT_DIR}/kernel-prev-boot.log"
   if grep -nE 'Oops:|BUG:|Kernel panic|Call Trace:|general protection|unable to handle|watchdog: BUG|hung_task|Out of memory|oom-kill|mce:|Hardware Error' \
@@ -96,7 +111,7 @@ else
   log "No previous boot in journal (-b -1). Either first boot after enabling persist, or journal was volatile."
 fi
 
-section "3. Previous boot — priority err and above"
+section "3. Previous boot: priority err and above"
 if journalctl -b -1 -p err..alert --no-pager >"${OUT_DIR}/err-prev-boot.log" 2>/dev/null && [[ -s "${OUT_DIR}/err-prev-boot.log" ]]; then
   log "Wrote ${OUT_DIR}/err-prev-boot.log"
 else
@@ -104,7 +119,7 @@ else
   log "No previous-boot err journal."
 fi
 
-section "4. Current boot — recent kernel errors"
+section "4. Current boot: recent kernel errors"
 journalctl -k -b 0 -p err..alert --no-pager | tee -a "${REPORT}" | tee "${OUT_DIR}/err-current-boot.log" >/dev/null || true
 
 section "5. pstore (firmware/ramoops panic remnants across reboot)"
@@ -122,28 +137,8 @@ else
   log "/sys/fs/pstore not present on this kernel/firmware."
 fi
 
-section "6. Hardware hints (X201)"
-{
-  echo "--- free -h ---"
-  free -h
-  echo "--- sensors ---"
-  sensors 2>/dev/null || echo "(lm-sensors not installed or no sensors)"
-  echo "--- block devices ---"
-  lsblk -o NAME,SIZE,MODEL,ROTA,TYPE,MOUNTPOINT
-  echo "--- SMART (if smartctl exists) ---"
-  if command -v smartctl >/dev/null 2>&1; then
-    for disk in /dev/sd[a-z] /dev/nvme[0-9]n[0-9]; do
-      [[ -b "${disk}" ]] || continue
-      echo "# ${disk}"
-      smartctl -H "${disk}" 2>/dev/null || true
-      smartctl -A "${disk}" 2>/dev/null | head -n 40 || true
-    done
-  else
-    echo "Install with: apt-get install -y smartmontools"
-  fi
-  echo "--- dmesg -T | tail -n 80 ---"
-  dmesg -T 2>/dev/null | tail -n 80 || true
-} | tee -a "${REPORT}" | tee "${OUT_DIR}/hardware.txt" >/dev/null
+section "6. Hardware diagnostics (${DRIVER_NAME})"
+driver_laptop_diagnostics | tee -a "${REPORT}" | tee "${OUT_DIR}/hardware.txt" >/dev/null
 
 section "7. Hallspeak / Docker quick status"
 {

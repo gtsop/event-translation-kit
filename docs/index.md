@@ -4,7 +4,7 @@ layout: home
 hero:
   name: Hallspeak Field Kit
   text: Offline translation in a box
-  tagline: ThinkPad X201 · GL-AR750 · TL-WA1201 · Netgear GS305v3 (private Wi-Fi, no venue internet).
+  tagline: Laptop · Router · WAP · Switch (private Wi-Fi, no venue internet).
   actions:
     - theme: brand
       text: One-time setup
@@ -15,7 +15,7 @@ hero:
 
 features:
   - title: One-time hardware setup
-    details: Configure the laptop, router, access point, and switch once. Scripts live in the repo under scripts/.
+    details: Configure the laptop, router, WAP, and switch once. Hardware drivers live under hardware/ and orchestrators under scripts/.
     link: /setup/
     linkText: Setup guide
   - title: Day-of operation

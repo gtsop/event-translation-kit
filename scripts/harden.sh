@@ -1,7 +1,62 @@
 #!/usr/bin/env bash
-# Configure or repair a ThinkPad X201 for the Hallspeak field kit.
+# Configure or repair the kit laptop for field operation.
 # Idempotent & self-healing: safe to re-run after repo updates (online or offline once packages are installed).
+#
+# Usage:
+#   sudo ./harden.sh [--reselect] [--yes] [--laptop ID] [--router ID] [--wap ID] [--switch ID]
 set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+CONF_DIR="${SCRIPT_DIR}/config"
+APP_DIR=/opt/hallspeak
+
+# shellcheck source=scripts/lib/hardware.sh
+source "${SCRIPT_DIR}/lib/hardware.sh"
+
+RESELECT=0
+AUTO_YES=0
+CLI_LAPTOP=""
+CLI_ROUTER=""
+CLI_WAP=""
+CLI_SWITCH=""
+
+while (( $# > 0 )); do
+  case "$1" in
+    --reselect)
+      RESELECT=1
+      shift
+      ;;
+    -y|--yes|--non-interactive)
+      AUTO_YES=1
+      shift
+      ;;
+    --laptop)
+      CLI_LAPTOP="${2:?--laptop requires a driver ID}"
+      shift 2
+      ;;
+    --router)
+      CLI_ROUTER="${2:?--router requires a driver ID}"
+      shift 2
+      ;;
+    --wap)
+      CLI_WAP="${2:?--wap requires a driver ID}"
+      shift 2
+      ;;
+    --switch)
+      CLI_SWITCH="${2:?--switch requires a driver ID}"
+      shift 2
+      ;;
+    -h|--help)
+      sed -n '2,6p' "$0" | sed 's/^# \?//'
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1 (try --help)" >&2
+      exit 1
+      ;;
+  esac
+done
 
 if [[ "${EUID}" -ne 0 ]]; then
   echo "Run as root: sudo ./harden.sh" >&2
@@ -13,9 +68,10 @@ if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>
   exit 1
 fi
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CONF_DIR="${SCRIPT_DIR}/config"
-APP_DIR=/opt/hallspeak
+ensure_hardware_selection "${RESELECT}" "${AUTO_YES}" "${CLI_LAPTOP}" "${CLI_ROUTER}" "${CLI_WAP}" "${CLI_SWITCH}"
+load_driver laptop "${LAPTOP_MODEL}"
+LAPTOP_NAME="${DRIVER_NAME}"
+MAX_WORKERS="${MEDIA_MAX_WORKERS:-${LAPTOP_MEDIA_MAX_WORKERS:-1}}"
 
 HALLSPEAK_IP="${HALLSPEAK_IP:-10.10.10.10}"
 RTC_PORT_START="${RTC_PORT_START:-44400}"
@@ -80,9 +136,11 @@ trust_desktop_file() {
   fi
 }
 
-echo "==> Ensuring required packages (ufw, qrencode, zenity, lm-sensors, python3)"
+echo "==> Ensuring required packages"
 missing_pkgs=()
-for pkg in ufw qrencode zenity lm-sensors python3; do
+# shellcheck disable=SC2086
+for pkg in ufw qrencode zenity python3 ${LAPTOP_EXTRA_PACKAGES:-}; do
+  [[ -n "${pkg}" ]] || continue
   pkg_installed "${pkg}" || missing_pkgs+=("${pkg}")
 done
 if (( ${#missing_pkgs[@]} > 0 )); then
@@ -92,16 +150,26 @@ if (( ${#missing_pkgs[@]} > 0 )); then
 fi
 
 echo "==> Syncing /opt/hallspeak files and systemd units"
-mkdir -p "${APP_DIR}/scripts" "${APP_DIR}/data" "${APP_DIR}/desktop"
+mkdir -p "${APP_DIR}/scripts/lib" "${APP_DIR}/hardware" "${APP_DIR}/data" "${APP_DIR}/desktop"
 STACK_CHANGED=0
 
 if write_if_changed "${APP_DIR}/compose.yaml" 0644 <"${CONF_DIR}/compose.yaml"; then
   STACK_CHANGED=1
 fi
-for helper in start-hallspeak.sh detect-public-address.sh open-admin.sh guest-qr.sh wipe-event-data.sh enable-wifi-debug.sh setup-lan-ip.sh configure-ar750.sh debug-crash.sh; do
-  [[ -f "${SCRIPT_DIR}/${helper}" ]] && cp -f "${SCRIPT_DIR}/${helper}" "${APP_DIR}/scripts/${helper}"
-done
-chmod 755 "${APP_DIR}/scripts/"*.sh
+if [[ "${SCRIPT_DIR}" != "${APP_DIR}/scripts" ]]; then
+  rm -rf "${APP_DIR}/scripts"
+  mkdir -p "${APP_DIR}/scripts/lib"
+  cp -f "${SCRIPT_DIR}/lib/hardware.sh" "${APP_DIR}/scripts/lib/hardware.sh"
+  for helper in setup.sh start-hallspeak.sh detect-public-address.sh open-admin.sh guest-qr.sh wipe-event-data.sh enable-wifi-debug.sh setup-lan-ip.sh configure-router.sh configure-wap.sh configure-switch.sh debug-crash.sh; do
+    [[ -f "${SCRIPT_DIR}/${helper}" ]] && cp -f "${SCRIPT_DIR}/${helper}" "${APP_DIR}/scripts/${helper}"
+  done
+fi
+chmod 755 "${APP_DIR}/scripts/"*.sh "${APP_DIR}/scripts/lib/hardware.sh"
+
+if [[ -d "${REPO_ROOT}/hardware" && "${REPO_ROOT}/hardware" != "${APP_DIR}/hardware" ]]; then
+  rm -rf "${APP_DIR}/hardware"
+  cp -a "${REPO_ROOT}/hardware" "${APP_DIR}/hardware"
+fi
 cp -f "${CONF_DIR}/"*.desktop "${APP_DIR}/desktop/"
 write_if_changed /etc/systemd/system/hallspeak.service 0644 <"${CONF_DIR}/hallspeak.service" || true
 write_if_changed /etc/systemd/system/hallspeak-address-refresh.service 0644 <"${CONF_DIR}/hallspeak-address-refresh.service" || true
@@ -116,6 +184,7 @@ fi
 
 desired_env="$(sed \
   -e "s/^PUBLIC_ADDRESS=.*/PUBLIC_ADDRESS=${HALLSPEAK_IP}/" \
+  -e "s/^MEDIA_MAX_WORKERS=.*/MEDIA_MAX_WORKERS=${MAX_WORKERS}/" \
   -e "s/^PUID=.*/PUID=${uid}/" \
   -e "s/^PGID=.*/PGID=${gid}/" \
   "${CONF_DIR}/env.kit")"
@@ -130,7 +199,7 @@ fi
 
 if [[ "${APP_USER}" != "root" ]] && id "${APP_USER}" >/dev/null 2>&1; then
   chown "${APP_USER}:${APP_USER}" "${APP_DIR}" "${APP_DIR}/.env" "${APP_DIR}/Caddyfile" "${APP_DIR}/compose.yaml"
-  chown -R "${APP_USER}:${APP_USER}" "${APP_DIR}/scripts" "${APP_DIR}/desktop" "${APP_DIR}/data"
+  chown -R "${APP_USER}:${APP_USER}" "${APP_DIR}/scripts" "${APP_DIR}/hardware" "${APP_DIR}/desktop" "${APP_DIR}/data"
 
   APP_HOME="$(getent passwd "${APP_USER}" | cut -d: -f6)"
   install -d -o "${APP_USER}" -g "${APP_USER}" \
@@ -156,17 +225,9 @@ if [[ "${APP_USER}" != "root" ]] && id "${APP_USER}" >/dev/null 2>&1; then
 
   trust_desktop_file "${APP_HOME}/Desktop/hallspeak-admin.desktop" "${APP_USER}" "${uid}"
   trust_desktop_file "${APP_HOME}/Desktop/hallspeak-guest-qr.desktop" "${APP_USER}" "${uid}"
-
-  # Prevent XFCE power manager / screensaver from locking or suspending when lid closes or idle mid-event
-  if command -v xfconf-query >/dev/null 2>&1 && [[ -S "/run/user/${uid}/bus" ]]; then
-    dbus_env=(sudo -u "${APP_USER}" env "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${uid}/bus")
-    "${dbus_env[@]}" xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/logind-handle-lid-switch -n -t bool -s true 2>/dev/null || true
-    "${dbus_env[@]}" xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/lid-action-on-ac -n -t uint -s 0 2>/dev/null || true
-    "${dbus_env[@]}" xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/lid-action-on-battery -n -t uint -s 0 2>/dev/null || true
-    "${dbus_env[@]}" xfconf-query -c xfce4-power-manager -p /xfce4-power-manager/lock-screen-suspend-hibernate -n -t bool -s false 2>/dev/null || true
-    "${dbus_env[@]}" xfconf-query -c xfce4-screensaver -p /lock/enabled -n -t bool -s false 2>/dev/null || true
-  fi
 fi
+
+driver_laptop_harden "${APP_USER}" "${uid}"
 
 # Clean up any legacy hallspeak.lan entry added by older scripts
 if grep -qE '[[:space:]]hallspeak\.lan([[:space:]]|$)' /etc/hosts; then
@@ -371,12 +432,12 @@ if (( healthy == 0 )); then
   exit 1
 fi
 
-WIFI_MSG="ENABLED (debug mode — set HALLSPEAK_DISABLE_WIFI=1 to lock down)"
+WIFI_MSG="ENABLED (debug mode; set HALLSPEAK_DISABLE_WIFI=1 to lock down)"
 [[ "${HALLSPEAK_DISABLE_WIFI}" == "1" ]] && WIFI_MSG="DISABLED (event lockdown)"
 
 cat <<EOF
 
-X201 configuration converged and verified.
+Laptop (${LAPTOP_NAME}) configuration converged and verified.
 - Hallspeak Admin ready at https://${HALLSPEAK_IP}/admin (and https://127.0.0.1/admin)
 - Ethernet pinned to ${HALLSPEAK_IP}/24 (active with or without cable; does not hijack Wi-Fi route)
 - Wi-Fi: ${WIFI_MSG}

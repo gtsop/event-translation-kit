@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Toggle X201 Wi-Fi on (for debugging) or off (for event lockdown) without breaking 10.10.10.10 on Ethernet.
+# Toggle laptop Wi-Fi on (for debugging) or off (for event lockdown) without breaking 10.10.10.10 on Ethernet.
 # Usage:
 #   sudo ./enable-wifi-debug.sh          # unblock & enable Wi-Fi, keep 10.10.10.10 from hijacking default route
 #   sudo ./enable-wifi-debug.sh --off    # disable & rfkill-block Wi-Fi again for events

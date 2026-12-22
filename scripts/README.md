@@ -1,6 +1,15 @@
-# X201 Scripts
+# Kit Orchestration Scripts
 
-All setup, repair, and debugging scripts live here (`scripts/`). Templates and systemd/desktop files used by the installers live in [`config/`](config/).
+Orchestration scripts live here (`scripts/`), shared config templates live in [`config/`](config/), and model-specific hardware drivers live in [`../hardware/`](../hardware/) (`hardware/<category>/<model>/`).
+
+## Supported hardware drivers
+
+| Category | Driver ID | Model | Path |
+|----------|-----------|-------|------|
+| `laptop` | `x201` | Lenovo ThinkPad X201 | `../hardware/laptop/x201` |
+| `router` | `ar750` | GL.iNet GL-AR750 | `../hardware/router/ar750` |
+| `wap` | `wa1201` | TP-Link TL-WA1201 | `../hardware/wap/wa1201` |
+| `switch` | `gs305v3` | Netgear GS305v3 | `../hardware/switch/gs305v3` |
 
 Full documentation: **https://gtsop.github.io/event-translation-kit/**
 
@@ -8,12 +17,15 @@ Full documentation: **https://gtsop.github.io/event-translation-kit/**
 
 | Script | Usage | Purpose |
 |--------|-------|---------|
-| `install.sh` | `sudo ./install.sh` | Install Docker, XFCE auto-login, `/opt/hallspeak`, and pull images |
-| `harden.sh` | `sudo ./harden.sh` | Converge field-kit config (`10.10.10.10`, Caddy, UFW, power, shortcuts) |
-| `configure-ar750.sh` | `sudo ./configure-ar750.sh [--reset] [--skip-update]` | Full headless AR750 setup: optional reset + first-boot init + firmware update + OpenWrt `uci` config |
-| `setup-lan-ip.sh` | `sudo ./setup-lan-ip.sh ar750\|wa1201\|reset` | Add/remove temporary Ethernet IPs to reach factory router/AP UIs |
-| `enable-wifi-debug.sh` | `sudo ./enable-wifi-debug.sh [on\|--off\|status]` | Toggle Wi‑Fi on for debugging or off for event lockdown |
-| `debug-crash.sh` | `sudo ./debug-crash.sh [--setup-only]` | Enable persistent journald & dump crash/panic diagnostics |
+| `setup.sh` | `sudo ./setup.sh` | Prompt for kit hardware models (`/opt/hallspeak/hardware.conf`) and run `install.sh` + `harden.sh` |
+| `install.sh` | `sudo ./install.sh [--reselect]` | Install Docker, XFCE auto-login, `/opt/hallspeak`, pull images, and run laptop driver install hook |
+| `harden.sh` | `sudo ./harden.sh [--reselect]` | Converge field-kit config (`10.10.10.10`, Caddy, UFW, power, shortcuts, laptop driver harden hook) |
+| `configure-router.sh` | `sudo ./configure-router.sh [--reset] [--skip-update]` | Configure the selected router headlessly via `hardware/router/<id>` |
+| `configure-wap.sh` | `sudo ./configure-wap.sh [--done]` | Prepare/clean up temporary subnet and show steps for `hardware/wap/<id>` |
+| `configure-switch.sh` | `./configure-switch.sh` | Configure or print port/power labeling for `hardware/switch/<id>` |
+| `setup-lan-ip.sh` | `sudo ./setup-lan-ip.sh router\|wap\|reset` | Add/remove temporary Ethernet IPs for factory router or WAP subnets |
+| `enable-wifi-debug.sh` | `sudo ./enable-wifi-debug.sh [on\|--off\|status]` | Toggle laptop Wi‑Fi on for debugging or off for event lockdown |
+| `debug-crash.sh` | `sudo ./debug-crash.sh [--setup-only]` | Enable persistent journald & dump crash/panic diagnostics via laptop driver |
 | `wipe-event-data.sh` | `sudo ./wipe-event-data.sh` | Wipe Hallspeak SQLite DB and admin credentials (keeps Docker images) |
 | `open-admin.sh` | *(Desktop launcher)* | Open `https://10.10.10.10/admin` in Firefox |
 | `guest-qr.sh` | *(Desktop launcher)* | Generate `http://10.10.10.10/events/<PIN>` guest QR PNG |

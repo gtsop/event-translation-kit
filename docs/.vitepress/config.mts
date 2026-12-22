@@ -4,7 +4,7 @@ import { defineConfig } from 'vitepress'
 export default defineConfig({
   title: 'Hallspeak Field Kit',
   description:
-    'Plug-and-play offline translation kit: ThinkPad X201, GL-AR750, TL-WA1201, GS305v3',
+    'Plug-and-play offline translation kit: laptop, router, WAP, and switch',
   base: '/event-translation-kit/',
   cleanUrls: true,
   themeConfig: {
@@ -22,10 +22,10 @@ export default defineConfig({
         text: 'One-time setup',
         items: [
           { text: 'Overview', link: '/setup/' },
-          { text: '1. ThinkPad X201', link: '/setup/01-x201-server' },
-          { text: '2. GL-AR750 router', link: '/setup/02-ar750-router' },
-          { text: '3. TL-WA1201 Wi-Fi AP', link: '/setup/03-wa1201-wifi-ap' },
-          { text: '4. GS305 switch & labels', link: '/setup/04-gs305-switch-and-labels' },
+          { text: '1. Laptop', link: '/setup/01-laptop' },
+          { text: '2. Router', link: '/setup/02-router' },
+          { text: '3. WAP', link: '/setup/03-wap' },
+          { text: '4. Switch & labels', link: '/setup/04-switch-and-labels' },
           { text: '5. Bench test & expansion', link: '/setup/05-bench-test-and-expansion' },
         ],
       },

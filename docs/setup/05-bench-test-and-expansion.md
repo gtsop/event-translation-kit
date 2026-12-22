@@ -1,15 +1,24 @@
 # Step 5: Bench Test & Expansion
 
+## Supported hardware
+
+| Role | Supported model |
+|------|-----------------|
+| **Laptop** | Lenovo ThinkPad X201 |
+| **Router** | GL.iNet GL-AR750 |
+| **WAP** | TP-Link TL-WA1201 |
+| **Switch** | Netgear GS305v3 |
+
 Assemble the kit on the bench, create the Hallspeak admin account (so operators go straight to login), and verify playback on a real phone.
 
 ## 1. Assemble and boot
 
-1. Connect to the **Netgear GS305v3**:
-   - **Port 1** ↔ GL-AR750 `LAN1` (`WAN` empty)
-   - **Port 2** ↔ ThinkPad X201 Ethernet
-   - **Port 3** ↔ TP-Link TL-WA1201
-2. Plug the **USB headset** into the X201.
-3. Switch on the power strip and boot the X201.
+1. Connect to the **switch**:
+   - **Port 1 (`1: ROUTER`)** ↔ Router LAN port (`WAN` empty)
+   - **Port 2 (`2: LAPTOP`)** ↔ Laptop Ethernet port
+   - **Port 3 (`3: WAP`)** ↔ WAP Ethernet port
+2. Plug the **USB headset** into the laptop.
+3. Switch on the power strip and boot the laptop.
 
 ## 2. Create the admin account
 
@@ -24,11 +33,11 @@ Testing with cellular data active reproduces how guest phones route traffic on a
 
 1. Join **`Hallspeak-Audio`** on a smartphone. When iOS/Android warns *"No internet connection, Keep Wi‑Fi?"*, choose **Keep / Always Connect**.
 2. Scan `Guest-QR-<PIN>.png` (`http://10.10.10.10/events/<PIN>`) and confirm the page loads without TLS warnings.
-   - *If the page times out with **AP Isolation** enabled on your WA1201 firmware revision, open `http://10.10.10.2` from the X201, disable AP Isolation, and retest.*
-3. On the X201, open **Speaker Studio** for `English`, select the **USB headset**, and click **Go live**.
+   - *If the page times out with **AP Isolation** enabled on your WAP firmware, open `http://10.10.10.2` from the laptop, disable AP Isolation, and retest.*
+3. On the laptop, open **Speaker Studio** for `English`, select the **USB headset**, and click **Go live**.
 4. Tap **Play** on the phone and verify clean audio and `1` active listener in the studio for 30 seconds.
-5. Close the X201 lid for 10 seconds while speaking and confirm audio continues uninterrupted.
-6. Stop the stream, remove the test event (or pre-create the real event/channels), and shut down the X201.
+5. Close the laptop lid for 10 seconds while speaking and confirm audio continues uninterrupted.
+6. Stop the stream, remove the test event (or pre-create the real event/channels), and shut down the laptop.
 
 ## 4. Print for the kit case
 
@@ -37,13 +46,13 @@ Testing with cellular data active reproduces how guest phones route traffic on a
 
 ---
 
-## Appendix: Adding a 2nd AP for 100–120 listeners (Port 5)
+## Appendix: Adding a 2nd WAP for 100–120 listeners (Port 5)
 
-One TL-WA1201 comfortably serves ~50–60 listeners. A single X201 core handles 200+ audio streams, so scaling up only requires a second WA1201 on **GS305v3 Port 5**:
+One WAP comfortably serves ~50–60 listeners. A single laptop CPU core handles 200+ audio streams, so scaling up only requires a second WAP on **Switch Port 5**:
 
-1. Configure AP 2 as in [Step 3](03-wa1201-wifi-ap.md) with these differences:
+1. Configure WAP 2 as in [Step 3](03-wap.md) with these differences:
    - **Static IP**: `10.10.10.3`
-   - **5 GHz Channel**: **`44`** @ **`40 MHz`** (AP 1 stays on **`36`** @ **`40 MHz`**, giving non-overlapping `36+40` and `44+48` blocks)
-   - **SSID & PSK**: identical to AP 1 so clients roam automatically
-   - **Transmit Power**: set **both** APs to **Medium** and place them on opposite sides of the seating area
-2. Keep `MEDIA_MAX_WORKERS=1` on the X201 (one Event uses a single mediasoup worker regardless of listener count; only raise to `2` if running two simultaneous Events in separate rooms).
+   - **5 GHz Channel**: **`44`** @ **`40 MHz`** (WAP 1 stays on **`36`** @ **`40 MHz`**, giving non-overlapping `36+40` and `44+48` blocks)
+   - **SSID & PSK**: identical to WAP 1 so clients roam automatically
+   - **Transmit Power**: set **both** WAPs to **Medium** and place them on opposite sides of the seating area
+2. Keep `MEDIA_MAX_WORKERS=1` on a single-event kit (one Event uses a single mediasoup worker regardless of listener count; only raise to `2` if running two simultaneous Events in separate rooms).

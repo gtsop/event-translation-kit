@@ -1,12 +1,23 @@
 # Hardware Setup
 
-Configure each device individually on the bench, label everything, then assemble and test before packing the kit. Only Step 1 requires temporary internet access (for Ubuntu package and Docker image downloads); everything else runs completely offline.
+## Supported hardware
 
-1. **[ThinkPad X201](01-x201-server.md)**: Xubuntu 24.04 LTS, Hallspeak + Caddy stack, host lockdown
-2. **[GL.iNet GL-AR750](02-ar750-router.md)**: DHCP (`10.10.10.50–250`) and offline `dnsmasq`
-3. **[TP-Link TL-WA1201](03-wa1201-wifi-ap.md)**: 5 GHz-only access point (`10.10.10.2`)
-4. **[Netgear GS305v3 & labels](04-gs305-switch-and-labels.md)**: switch ports, cables, and power adapters
-5. **[Bench test & expansion](05-bench-test-and-expansion.md)**: admin account setup, live phone test, optional 2nd AP
+| Role | Supported model | Driver |
+|------|-----------------|--------|
+| **Laptop** | Lenovo ThinkPad X201 | `hardware/laptop/x201` |
+| **Router** | GL.iNet GL-AR750 | `hardware/router/ar750` |
+| **WAP** | TP-Link TL-WA1201 | `hardware/wap/wa1201` |
+| **Switch** | Netgear GS305v3 | `hardware/switch/gs305v3` |
+
+## Setup order
+
+Configure each device on the bench, label everything, then assemble and test before packing the kit. Only Step 1 (and optional router firmware download in Step 2) uses internet access on the laptop; everything else runs offline.
+
+1. **[Laptop](01-laptop.md)**: Ubuntu/Xubuntu LTS, hardware profile selection, Hallspeak + Caddy stack, host lockdown
+2. **[Router](02-router.md)**: DHCP (`10.10.10.50–250`) and offline DNS (`10.10.10.1`)
+3. **[WAP](03-wap.md)**: 5 GHz-only wireless access point (`10.10.10.2`)
+4. **[Switch, cables & labels](04-switch-and-labels.md)**: switch ports, Ethernet cables, and power adapters
+5. **[Bench test & expansion](05-bench-test-and-expansion.md)**: admin account setup, live phone test, optional 2nd WAP
 
 ## Topology
 
@@ -15,28 +26,28 @@ Configure each device individually on the bench, label everything, then assemble
                             │ 5 GHz Wi‑Fi (40 MHz, ch 36)
                             ▼
                      ┌──────────────┐
-                     │  TL-WA1201   │  AP mode · 10.10.10.2
+                     │     WAP      │  AP mode · 10.10.10.2
                      └──────┬───────┘
                             │ Port 3
-  ThinkPad X201 ────────────┤ Port 2
+  Laptop ───────────────────┤ Port 2
   10.10.10.10               │
-                            ├── Netgear GS305v3 (Gigabit) ── Port 1 ── GL-AR750 LAN1 (10.10.10.1)
-  Wired booth (optional) ───┤ Port 4                                   Wi‑Fi off · WAN empty
-  2nd AP (optional) ────────┘ Port 5
+                            ├── Gigabit Switch ── Port 1 ── Router LAN (10.10.10.1)
+  Wired booth (optional) ───┤ Port 4                        Wi‑Fi off · WAN empty
+  2nd WAP (optional) ───────┘ Port 5
 ```
 
-The GL-AR750 only has 10/100 Mbps Ethernet ports, while the X201, WA1201, and GS305v3 are Gigabit. Placing the GS305v3 at the center keeps all WebRTC and HTTP/S traffic on the Gigabit backplane; the AR750 only handles DHCP and DNS.
+Placing the Gigabit switch at the center keeps all WebRTC and HTTP/S traffic between the laptop and WAP on the Gigabit backplane, even when using a 10/100 Mbps travel router (such as the GL-AR750). The router only handles DHCP and DNS.
 
 | Item | Value | Notes |
 |------|-------|-------|
 | Subnet | `10.10.10.0/24` | All access is direct by IP (`10.10.10.10`), no domain names |
-| GL-AR750 | `10.10.10.1` | Gateway, DHCP `10.10.10.50–250` (`2h` lease), offline `dnsmasq` |
-| TL-WA1201 | `10.10.10.2` | Static IP; optional 2nd AP uses `10.10.10.3` |
-| ThinkPad X201 | `10.10.10.10` | Static IP on Ethernet |
-| X201 open ports | `80/tcp`, `443/tcp`, `44400-44401/tcp+udp` | App port `3000` bound to `127.0.0.1` only; SSH disabled |
+| Router | `10.10.10.1` | Gateway, DHCP `10.10.10.50–250` (`2h` lease), offline `dnsmasq` |
+| WAP | `10.10.10.2` | Static IP; optional 2nd WAP uses `10.10.10.3` |
+| Laptop | `10.10.10.10` | Static IP on Ethernet |
+| Laptop open ports | `80/tcp`, `443/tcp`, `44400-44401/tcp+udp` | App port `3000` bound to `127.0.0.1` only; SSH disabled |
 
 ## HTTPS (admin & studio) vs. HTTP (guests)
 
-Hallspeak requires HTTPS (`:443`) for admin login (`__Host-` cookie) and speaker microphone capture (`getUserMedia`). Caddy serves `https://10.10.10.10` (`:443`) with an internal self-signed cert (accepted once in Firefox on the X201) and reverse-proxies plain `http://10.10.10.10` (`:80`) directly to Hallspeak without redirecting to HTTPS.
+Hallspeak requires HTTPS (`:443`) for admin login (`__Host-` cookie) and speaker microphone capture (`getUserMedia`). Caddy serves `https://10.10.10.10` (`:443`) with an internal self-signed cert (accepted once in Firefox on the laptop) and reverse-proxies plain `http://10.10.10.10` (`:80`) directly to Hallspeak without redirecting to HTTPS.
 
 Guest playback needs no mic or cookies, so listeners connect over plain HTTP (`http://10.10.10.10/events/<PIN>`, generated by the **Guest QR Code** desktop tool) with zero certificate warnings. *(Trade-off: browsers disable the Screen Wake Lock API over HTTP, so phone screens dim normally while audio keeps playing.)*

@@ -15,7 +15,7 @@ hero:
 
 features:
   - title: One-time hardware setup
-    details: Configure the laptop, router, access point, and switch once. Scripts live in the repo under kit/setup/files.
+    details: Configure the laptop, router, access point, and switch once. Scripts live in the repo under scripts/.
     link: /setup/
     linkText: Setup guide
   - title: Day-of operation

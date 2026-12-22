@@ -9,6 +9,7 @@ if [[ "${EUID}" -ne 0 ]]; then
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CONF_DIR="${SCRIPT_DIR}/config"
 APP_DIR=/opt/hallspeak
 APP_USER="${SUDO_USER:-$(logname 2>/dev/null || echo root)}"
 
@@ -131,17 +132,18 @@ fi
 
 echo "==> Syncing /opt/hallspeak"
 mkdir -p "${APP_DIR}/scripts" "${APP_DIR}/data" "${APP_DIR}/desktop"
-cp -f "${SCRIPT_DIR}/hallspeak/compose.yaml" "${APP_DIR}/compose.yaml"
-# Preserve Caddyfile.kit if harden.sh already pinned static config
+cp -f "${CONF_DIR}/compose.yaml" "${APP_DIR}/compose.yaml"
 if [[ "${STATIC_CONFIG}" != "1" || ! -f "${APP_DIR}/Caddyfile" ]]; then
-  cp -f "${SCRIPT_DIR}/hallspeak/Caddyfile" "${APP_DIR}/Caddyfile"
+  cp -f "${CONF_DIR}/Caddyfile.base" "${APP_DIR}/Caddyfile"
 fi
-cp -f "${SCRIPT_DIR}/scripts/"*.sh "${APP_DIR}/scripts/"
-cp -f "${SCRIPT_DIR}/desktop/"*.desktop "${APP_DIR}/desktop/"
+for helper in start-hallspeak.sh detect-public-address.sh open-admin.sh guest-qr.sh wipe-event-data.sh enable-wifi-debug.sh setup-lan-ip.sh debug-crash.sh; do
+  [[ -f "${SCRIPT_DIR}/${helper}" ]] && cp -f "${SCRIPT_DIR}/${helper}" "${APP_DIR}/scripts/${helper}"
+done
 chmod 755 "${APP_DIR}/scripts/"*.sh
+cp -f "${CONF_DIR}/"*.desktop "${APP_DIR}/desktop/"
 
 if [[ ! -f "${APP_DIR}/.env" ]]; then
-  cp "${SCRIPT_DIR}/hallspeak/env.template" "${APP_DIR}/.env"
+  cp "${CONF_DIR}/env.template" "${APP_DIR}/.env"
 fi
 
 set_env_kv "${APP_DIR}/.env" "PUID" "${uid}"
@@ -192,9 +194,9 @@ if ! (cd "${APP_DIR}" && docker compose --env-file .env pull); then
 fi
 
 echo "==> Installing systemd units"
-cp -f "${SCRIPT_DIR}/systemd/hallspeak.service" /etc/systemd/system/
-cp -f "${SCRIPT_DIR}/systemd/hallspeak-address-refresh.service" /etc/systemd/system/
-cp -f "${SCRIPT_DIR}/systemd/hallspeak-address-refresh.path" /etc/systemd/system/
+cp -f "${CONF_DIR}/hallspeak.service" /etc/systemd/system/
+cp -f "${CONF_DIR}/hallspeak-address-refresh.service" /etc/systemd/system/
+cp -f "${CONF_DIR}/hallspeak-address-refresh.path" /etc/systemd/system/
 systemctl daemon-reload
 systemctl unmask hallspeak.service 2>/dev/null || true
 systemctl enable hallspeak.service
@@ -217,5 +219,5 @@ Installed / verified Hallspeak server on X201.
   Shortcut on the Desktop: "Hallspeak Admin"
   Admin URL: https://${IP}/admin (or https://127.0.0.1/admin)
 
-  Wipe for a fresh hall:  sudo ${APP_DIR}/scripts/wipe-event-data.sh
+  Next step for field kit: sudo ./harden.sh
 EOF

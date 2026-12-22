@@ -9,7 +9,7 @@ if [[ "${EUID}" -ne 0 ]]; then
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-X201_SERVER_DIR="$(cd "${SCRIPT_DIR}/../../../x201-server" 2>/dev/null && pwd || true)"
+CONF_DIR="${SCRIPT_DIR}/config"
 APP_DIR=/opt/hallspeak
 
 HALLSPEAK_IP="${HALLSPEAK_IP:-10.10.10.10}"
@@ -71,19 +71,17 @@ echo "==> Syncing /opt/hallspeak files and systemd units"
 mkdir -p "${APP_DIR}/scripts" "${APP_DIR}/data" "${APP_DIR}/desktop"
 STACK_CHANGED=0
 
-if [[ -n "${X201_SERVER_DIR}" && -d "${X201_SERVER_DIR}" ]]; then
-  if write_if_changed "${APP_DIR}/compose.yaml" 0644 <"${X201_SERVER_DIR}/hallspeak/compose.yaml"; then
-    STACK_CHANGED=1
-  fi
-  cp -f "${X201_SERVER_DIR}/scripts/"*.sh "${APP_DIR}/scripts/"
-  cp -f "${X201_SERVER_DIR}/desktop/"*.desktop "${APP_DIR}/desktop/"
-  cp -f "${X201_SERVER_DIR}/systemd/hallspeak.service" /etc/systemd/system/
-  cp -f "${X201_SERVER_DIR}/systemd/hallspeak-address-refresh.service" /etc/systemd/system/
-  cp -f "${X201_SERVER_DIR}/systemd/hallspeak-address-refresh.path" /etc/systemd/system/
+if write_if_changed "${APP_DIR}/compose.yaml" 0644 <"${CONF_DIR}/compose.yaml"; then
+  STACK_CHANGED=1
 fi
-
-cp -f "${SCRIPT_DIR}/guest-qr.sh" "${APP_DIR}/scripts/guest-qr.sh"
+for helper in start-hallspeak.sh detect-public-address.sh open-admin.sh guest-qr.sh wipe-event-data.sh enable-wifi-debug.sh setup-lan-ip.sh debug-crash.sh; do
+  [[ -f "${SCRIPT_DIR}/${helper}" ]] && cp -f "${SCRIPT_DIR}/${helper}" "${APP_DIR}/scripts/${helper}"
+done
 chmod 755 "${APP_DIR}/scripts/"*.sh
+cp -f "${CONF_DIR}/"*.desktop "${APP_DIR}/desktop/"
+cp -f "${CONF_DIR}/hallspeak.service" /etc/systemd/system/
+cp -f "${CONF_DIR}/hallspeak-address-refresh.service" /etc/systemd/system/
+cp -f "${CONF_DIR}/hallspeak-address-refresh.path" /etc/systemd/system/
 
 uid=1000
 gid=1000
@@ -92,24 +90,22 @@ if [[ "${APP_USER}" != "root" ]] && id "${APP_USER}" >/dev/null 2>&1; then
   gid="$(id -g "${APP_USER}")"
 fi
 
-# Build desired .env and Caddyfile in memory and only flag STACK_CHANGED if they differ
 desired_env="$(sed \
   -e "s/^PUBLIC_ADDRESS=.*/PUBLIC_ADDRESS=${HALLSPEAK_IP}/" \
   -e "s/^PUID=.*/PUID=${uid}/" \
   -e "s/^PGID=.*/PGID=${gid}/" \
-  "${SCRIPT_DIR}/env.kit")"
+  "${CONF_DIR}/env.kit")"
 if printf '%s\n' "${desired_env}" | write_if_changed "${APP_DIR}/.env" 0644; then
   STACK_CHANGED=1
 fi
 
-desired_caddy="$(sed "s/10\\.10\\.10\\.10/${HALLSPEAK_IP}/g" "${SCRIPT_DIR}/Caddyfile.kit")"
+desired_caddy="$(sed "s/10\\.10\\.10\\.10/${HALLSPEAK_IP}/g" "${CONF_DIR}/Caddyfile.kit")"
 if printf '%s\n' "${desired_caddy}" | write_if_changed "${APP_DIR}/Caddyfile" 0644; then
   STACK_CHANGED=1
 fi
 
 if [[ "${APP_USER}" != "root" ]] && id "${APP_USER}" >/dev/null 2>&1; then
-  chown "${APP_USER}:${APP_USER}" "${APP_DIR}" "${APP_DIR}/.env" "${APP_DIR}/Caddyfile"
-  [[ -f "${APP_DIR}/compose.yaml" ]] && chown "${APP_USER}:${APP_USER}" "${APP_DIR}/compose.yaml"
+  chown "${APP_USER}:${APP_USER}" "${APP_DIR}" "${APP_DIR}/.env" "${APP_DIR}/Caddyfile" "${APP_DIR}/compose.yaml"
   chown -R "${APP_USER}:${APP_USER}" "${APP_DIR}/scripts" "${APP_DIR}/desktop" "${APP_DIR}/data"
 
   APP_HOME="$(getent passwd "${APP_USER}" | cut -d: -f6)"
@@ -118,19 +114,15 @@ if [[ "${APP_USER}" != "root" ]] && id "${APP_USER}" >/dev/null 2>&1; then
     "${APP_HOME}/.config/autostart" \
     "${APP_HOME}/.local/share/applications"
 
-  if [[ -f "${APP_DIR}/desktop/hallspeak-admin.desktop" ]]; then
-    install -o "${APP_USER}" -g "${APP_USER}" -m 755 \
-      "${APP_DIR}/desktop/hallspeak-admin.desktop" \
-      "${APP_HOME}/Desktop/hallspeak-admin.desktop"
-    install -o "${APP_USER}" -g "${APP_USER}" -m 644 \
-      "${APP_DIR}/desktop/hallspeak-admin.desktop" \
-      "${APP_HOME}/.local/share/applications/hallspeak-admin.desktop"
-  fi
-  if [[ -f "${APP_DIR}/desktop/hallspeak-autostart.desktop" ]]; then
-    install -o "${APP_USER}" -g "${APP_USER}" -m 644 \
-      "${APP_DIR}/desktop/hallspeak-autostart.desktop" \
-      "${APP_HOME}/.config/autostart/hallspeak-autostart.desktop"
-  fi
+  install -o "${APP_USER}" -g "${APP_USER}" -m 755 \
+    "${APP_DIR}/desktop/hallspeak-admin.desktop" \
+    "${APP_HOME}/Desktop/hallspeak-admin.desktop"
+  install -o "${APP_USER}" -g "${APP_USER}" -m 644 \
+    "${APP_DIR}/desktop/hallspeak-admin.desktop" \
+    "${APP_HOME}/.local/share/applications/hallspeak-admin.desktop"
+  install -o "${APP_USER}" -g "${APP_USER}" -m 644 \
+    "${APP_DIR}/desktop/hallspeak-autostart.desktop" \
+    "${APP_HOME}/.config/autostart/hallspeak-autostart.desktop"
 
   cat >"${APP_HOME}/Desktop/hallspeak-guest-qr.desktop" <<'EOF'
 [Desktop Entry]
@@ -164,7 +156,6 @@ HandleLidSwitchExternalPower=ignore
 HandleLidSwitchDocked=ignore
 IdleAction=ignore
 EOF
-  # Reload rather than restart when possible so active GUI sessions aren't disrupted
   systemctl kill -s HUP systemd-logind 2>/dev/null || systemctl restart systemd-logind || true
 fi
 
@@ -221,7 +212,6 @@ else
 fi
 
 echo "==> Converging wired Ethernet static IP (${HALLSPEAK_IP}/24)"
-# Keep 10.10.10.10 active on Ethernet even with no cable plugged in; only restart NM if config changed.
 if write_if_changed /etc/NetworkManager/conf.d/99-hallspeak-carrier.conf 0644 <<'EOF'; then
 [device-hallspeak-ethernet]
 match-device=type:ethernet
@@ -235,7 +225,6 @@ fi
 ETH_DEV="$(nmcli -t -f DEVICE,TYPE device status 2>/dev/null | awk -F: '$2=="ethernet"{print $1; exit}' || true)"
 if [[ -n "${ETH_DEV}" ]]; then
   CON_NAME="hallspeak-lan"
-  # Deduplicate if multiple connections named hallspeak-lan exist, and disable autoconnect on other Ethernet profiles
   KEEP_UUID=""
   while IFS=: read -r cuuid ctype cname; do
     [[ "${ctype}" == "802-3-ethernet" ]] || continue
@@ -250,8 +239,6 @@ if [[ -n "${ETH_DEV}" ]]; then
     fi
   done < <(nmcli -t -f UUID,TYPE,NAME connection show 2>/dev/null || true)
 
-  # All hall devices share 10.10.10.0/24; omitting a default gateway/DNS prevents Ethernet
-  # from hijacking internet routing or DNS when Wi-Fi is connected for debugging.
   if [[ -z "${KEEP_UUID}" ]]; then
     nmcli connection add type ethernet ifname "${ETH_DEV}" con-name "${CON_NAME}" \
       ipv4.method manual \
@@ -275,6 +262,12 @@ if [[ -n "${ETH_DEV}" ]]; then
       connection.autoconnect-priority 100
   fi
   nmcli connection up "${CON_NAME}" >/dev/null || true
+
+  # Strip any temporary setup IPs added via setup-lan-ip.sh
+  while read -r cidr; do
+    [[ -z "${cidr}" || "${cidr}" == "${HALLSPEAK_IP}/24" ]] && continue
+    ip addr del "${cidr}" dev "${ETH_DEV}" 2>/dev/null || true
+  done < <(ip -4 -o addr show dev "${ETH_DEV}" | awk '{print $4}')
 else
   echo "Note: no wired Ethernet interface found via nmcli; configure ${HALLSPEAK_IP}/24 manually." >&2
 fi

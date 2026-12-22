@@ -1,6 +1,11 @@
 # Step 2 — GL.iNet GL-AR750
 
-Configure the GL-AR750 from a computer with DHCP enabled on Ethernet (if using the X201 from Step 1, switch NetworkManager back to DHCP temporarily, then re-enable `hallspeak-lan` afterward).
+If configuring the AR750 from the X201 (whose Ethernet port is pinned to `10.10.10.10/24`), add a temporary `192.168.8.100/24` setup IP first:
+
+```sh
+cd ~/event-translation-kit/scripts
+sudo ./setup-lan-ip.sh ar750
+```
 
 ## 1. Factory reset
 
@@ -48,4 +53,4 @@ In the GL.iNet UI (**More Settings → LAN IP**) or LuCI (**Network → Interfac
 - **Netmask**: `255.255.255.0`
 - **DHCP range**: `10.10.10.50` – `10.10.10.250`, lease time `2h`
 
-Apply (this drops `192.168.8.1`), wait ~30 seconds, and unplug `LAN1`.
+Apply (this drops `192.168.8.1`), wait ~30 seconds, unplug `LAN1`, and run `sudo ./setup-lan-ip.sh reset` if you used the X201.

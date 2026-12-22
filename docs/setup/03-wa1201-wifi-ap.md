@@ -6,7 +6,7 @@ With no DHCP server attached, the TL-WA1201 defaults to **`192.168.0.254`**.
 
 1. Power the WA1201 with its **12V** adapter and wait ~45 seconds for solid LEDs. (If previously configured, hold the rear **Reset** pinhole for ~8 seconds until LEDs flash.)
 2. Connect via either:
-   - **Ethernet**: set your computer's interface to `192.168.0.100/24` and open **`http://192.168.0.254`**, or
+   - **Ethernet**: on the X201, run `sudo ./setup-lan-ip.sh wa1201` in `~/event-translation-kit/scripts` (or set `192.168.0.100/24` manually on another PC) and open **`http://192.168.0.254`**, or
    - **Wi‑Fi**: join the default SSID/password printed on the bottom label and open **`http://tplinkap.net`**.
 3. Set an admin password when prompted.
 
@@ -41,4 +41,4 @@ Under **Network / LAN**:
 - **Subnet Mask**: `255.255.255.0`
 - **Default Gateway**: `10.10.10.1`
 
-Save and wait ~30 seconds. Restore your computer's Ethernet config if you set `192.168.0.100` in §1.
+Save and wait ~30 seconds. Run `sudo ./setup-lan-ip.sh reset` on the X201 (or restore your PC's Ethernet config) if you added `192.168.0.100` in §1.

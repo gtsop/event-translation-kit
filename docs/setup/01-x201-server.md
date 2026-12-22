@@ -20,10 +20,8 @@ Boot into Xubuntu, connect to the internet, and run both setup scripts:
 sudo apt update && sudo apt install -y git
 git clone https://github.com/gtsop/event-translation-kit.git ~/event-translation-kit
 
-cd ~/event-translation-kit/x201-server
+cd ~/event-translation-kit/scripts
 sudo ./install.sh
-
-cd ~/event-translation-kit/kit/setup/files
 sudo ./harden.sh
 ```
 

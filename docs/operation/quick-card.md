@@ -1,4 +1,4 @@
-# Hallspeak Kit — 1-Page Box Card
+# Hallspeak Kit: 1-Page Box Card
 
 *(Print this page, fill in the blanks below after setup, and tape inside the kit lid.)*
 

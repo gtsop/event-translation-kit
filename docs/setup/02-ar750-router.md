@@ -1,6 +1,6 @@
-# Step 2 — GL.iNet GL-AR750
+# Step 2: GL.iNet GL-AR750
 
-`configure-ar750.sh` handles the entire AR750 setup headlessly from the X201 terminal — optional factory reset, first-boot language/password initialization, firmware download & SHA-256 verification over X201 Wi‑Fi, SSH `sysupgrade`, and all OpenWrt `uci` settings. No browser and no `WAN` cable are needed.
+`configure-ar750.sh` handles the entire AR750 setup headlessly from the X201 terminal: optional factory reset, first-boot language/password initialization, firmware download & SHA-256 verification over X201 Wi‑Fi, SSH `sysupgrade`, and all OpenWrt `uci` settings. No browser and no `WAN` cable are needed.
 
 ## 1. Connect to the X201
 
@@ -20,7 +20,7 @@ sudo ./configure-ar750.sh            # brand-new or reset unit (or re-run on 10.
 sudo ./configure-ar750.sh --reset    # wipe /overlay first if reusing an initialized unit
 ```
 
-Prompted in the terminal, set a new AR750 admin password (≥8 characters) — or enter the current password if the unit is already initialized.
+Prompted in the terminal, set a new AR750 admin password (≥8 characters), or enter the current password if the unit is already initialized.
 
 `configure-ar750.sh` is idempotent (pass `--skip-update` to skip the firmware check) and performs:
 

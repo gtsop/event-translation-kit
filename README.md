@@ -27,7 +27,7 @@ docker compose down
 
 ## Use it
 
-1. Open **https://localhost** — accept Caddy’s local certificate warning.
+1. Open **https://localhost** and accept Caddy’s local certificate warning.
 2. Complete the admin setup wizard (first visitor becomes admin).
 3. Create an event + channel, then try the speaker studio and listener.
 

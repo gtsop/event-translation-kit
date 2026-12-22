@@ -21,9 +21,9 @@ Allow **15 minutes** before guests arrive to set everything up and test with one
 
 ---
 
-## Step 1 — Place the gear and plug in the network cables
+## Step 1: Place the gear and plug in the network cables
 
-1. **Put the white TP-Link Wi‑Fi unit up high** — on a shelf, tall stand, or windowsill with a clear view of the seats (not hidden under a table or behind laptops). Run the **long network cable** from it back to your table.
+1. **Put the white TP-Link Wi‑Fi unit up high** on a shelf, tall stand, or windowsill with a clear view of the seats (not hidden under a table or behind laptops). Run the **long network cable** from it back to your table.
 2. Put the **ThinkPad**, the **metal Netgear switch**, and the **grey GL.iNet router** on your table near the power strip.
 3. Plug the **3 network cables** into the numbered ports on the **metal Netgear switch**:
    - **Switch Port 1 (`1: ROUTER`)** ↔ **`LAN1`** port on the grey GL.iNet router *(leave its `WAN` port empty)*
@@ -35,18 +35,18 @@ Allow **15 minutes** before guests arrive to set everything up and test with one
 
 ---
 
-## Step 2 — Turn everything on
+## Step 2: Turn everything on
 
 1. Plug all four power adapters into the power strip (**match each cord label to its box!**) and switch the power strip on.
 2. Open the **ThinkPad** and press its **Power** button.
 3. After about a minute, the desktop appears and **Firefox** opens the Hallspeak sign-in page automatically.
    - *If Firefox did not open on its own, double-click **Hallspeak Admin** on the Desktop.*
-4. **Quick check — glance at the date and time** in the corner of the ThinkPad screen.
-   - If the date or year is wrong (because the laptop battery ran completely flat in storage), tell your technical contact or set the correct date before continuing — phones will refuse to connect if the laptop's calendar is wrong.
+4. **Quick check: glance at the date and time** in the corner of the ThinkPad screen.
+   - If the date or year is wrong (because the laptop battery ran completely flat in storage), tell your technical contact or set the correct date before continuing. Phones will refuse to connect if the laptop's calendar is wrong.
 
 ---
 
-## Step 3 — Turn on your Event and get the Guest QR code
+## Step 3: Turn on your Event and get the Guest QR code
 
 1. Sign in to Hallspeak using the **Admin username and password** written on your kit card.
 2. Either click an existing Event in the list, or click **New event** to create one:
@@ -58,11 +58,11 @@ Allow **15 minutes** before guests arrive to set everything up and test with one
 4. **Create the Guest QR code**:
    - Look at the **6-digit PIN** shown on the event page (for example, `900 272`).
    - Minimize or move Firefox aside, double-click **Guest QR Code** on the ThinkPad Desktop, type those 6 digits, and press **OK**.
-   - An image file (`Guest-QR-....png`) opens on screen and is saved to the Desktop — display it on a screen, copy it to a slide, or print it next to the Wi‑Fi sign.
+   - An image file (`Guest-QR-....png`) opens on screen and is saved to the Desktop. Display it on a screen, copy it to a slide, or print it next to the Wi‑Fi sign.
 
 ---
 
-## Step 4 — Set up the Interpreter (Speaker Studio)
+## Step 4: Set up the Interpreter (Speaker Studio)
 
 ### Option A: Interpreter speaks right into the ThinkPad
 
@@ -70,9 +70,9 @@ Allow **15 minutes** before guests arrive to set everything up and test with one
 2. If Firefox asks to use the microphone, click **Allow**.
 3. Open the **Audio settings / Microphone** dropdown on the page and choose the **USB Headset** *(do not use "Built-in Audio", which picks up laptop fan noise)*.
 4. Click **Go live**.
-5. Speak normally into the headset mic — you should see the green **Input level** bar moving and **ON AIR** at the top left.
+5. Speak normally into the headset mic. You should see the green **Input level** bar moving and **ON AIR** at the top left.
    - Use the **Mute** button anytime you need to cough or pause; muting keeps listeners connected.
-   - You can close the ThinkPad lid partway or all the way if needed — the laptop is configured not to fall asleep.
+   - You can close the ThinkPad lid partway or all the way if needed; the laptop is configured not to fall asleep.
 
 ### Option B: Interpreter uses a separate laptop (Switch Port 4)
 
@@ -82,12 +82,12 @@ Allow **15 minutes** before guests arrive to set everything up and test with one
 
 ---
 
-## Step 5 — How guests listen (test with one phone before doors open!)
+## Step 5: How guests listen (test with one phone before doors open!)
 
 Put out your Wi‑Fi sign and Event QR code. Guests do three things on their own phones with headphones plugged in:
 
 1. **Join the Wi‑Fi network** shown on your sign.
-   - **Important:** Because this Wi‑Fi has no internet, phones will pop up *"This network has no internet access — Keep Wi‑Fi connection?"*. Guests **must tap Keep / Always Connect** (or turn off Mobile Data while listening).
+   - **Important:** Because this Wi‑Fi has no internet, phones will pop up *"This network has no internet access, Keep Wi‑Fi connection?"*. Guests **must tap Keep / Always Connect** (or turn off Mobile Data while listening).
 2. **Scan the Guest QR code** with their phone camera and tap the link.
 3. **Pick their language** and tap the big **Play** button.
 
@@ -95,7 +95,7 @@ Test this yourself on one phone before the event starts: speak into the headset 
 
 ---
 
-## Step 6 — After the event (pack up)
+## Step 6: After the event (pack up)
 
 1. In the Speaker Studio, click **End broadcast**.
 2. In the Admin Event page, switch **Event enabled** back to **OFF** (optional, if reusing the same event next time).

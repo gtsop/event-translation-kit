@@ -1,4 +1,4 @@
-# Step 1 — ThinkPad X201
+# Step 1: ThinkPad X201
 
 Connect the X201 to normal internet (Ethernet or Wi‑Fi) for initial OS package and Docker image downloads.
 
@@ -10,7 +10,7 @@ Connect the X201 to normal internet (Ethernet or Wi‑Fi) for initial OS package
    sudo dd if=xubuntu-24.04.5-desktop-amd64.iso of=/dev/sdX bs=4M status=progress oflag=sync
    ```
 2. Boot the X201 from the installer (`F12`), choose the **Desktop** install onto the **internal SSD**, create one user account (e.g. `operator`), and remove the installer drive when prompted at reboot.
-3. Enter BIOS on reboot (`F1`) and check the date/time. If the X201 loses time when unplugged from AC power, replace the **CR2032 CMOS battery** under the palmrest — there is no NTP in the field, and a reset clock breaks TLS.
+3. Enter BIOS on reboot (`F1`) and check the date/time. If the X201 loses time when unplugged from AC power, replace the **CR2032 CMOS battery** under the palmrest. There is no NTP in the field, and a reset clock breaks TLS.
 
 ## 2. Install Hallspeak and lock down the host
 

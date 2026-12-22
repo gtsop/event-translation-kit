@@ -1,4 +1,4 @@
-# Step 3 — TP-Link TL-WA1201
+# Step 3: TP-Link TL-WA1201
 
 ## 1. Connect to the admin UI
 
@@ -20,7 +20,7 @@ With no DHCP server attached, the TL-WA1201 defaults to **`192.168.0.254`**.
      - **Security**: WPA2-PSK / AES, 10–12 character password (record for the hall Wi‑Fi sign)
      - **Mode**: `802.11a/n/ac mixed`
      - **Channel Width**: **`40 MHz`** (better SNR than 80 MHz and leaves spectrum for a 2nd AP; 60 streams use <4 Mbps total)
-     - **Channel**: **`36`** (or `40` / `44` / `48` — **never** Auto or DFS `52–144`, where radar detection mutes the AP for 60 s)
+     - **Channel**: **`36`** (or `40` / `44` / `48`; **never** Auto or DFS `52–144`, where radar detection mutes the AP for 60 s)
      - **Transmit Power**: **High**
    - Save.
 

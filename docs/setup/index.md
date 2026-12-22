@@ -2,11 +2,11 @@
 
 Configure each device individually on the bench, label everything, then assemble and test before packing the kit. Only Step 1 requires temporary internet access (for Ubuntu package and Docker image downloads); everything else runs completely offline.
 
-1. **[ThinkPad X201](01-x201-server.md)** — Xubuntu 24.04 LTS, Hallspeak + Caddy stack, host lockdown
-2. **[GL.iNet GL-AR750](02-ar750-router.md)** — DHCP (`10.10.10.50–250`) and offline `dnsmasq`
-3. **[TP-Link TL-WA1201](03-wa1201-wifi-ap.md)** — 5 GHz-only access point (`10.10.10.2`)
-4. **[Netgear GS305v3 & labels](04-gs305-switch-and-labels.md)** — switch ports, cables, and power adapters
-5. **[Bench test & expansion](05-bench-test-and-expansion.md)** — admin account setup, live phone test, optional 2nd AP
+1. **[ThinkPad X201](01-x201-server.md)**: Xubuntu 24.04 LTS, Hallspeak + Caddy stack, host lockdown
+2. **[GL.iNet GL-AR750](02-ar750-router.md)**: DHCP (`10.10.10.50–250`) and offline `dnsmasq`
+3. **[TP-Link TL-WA1201](03-wa1201-wifi-ap.md)**: 5 GHz-only access point (`10.10.10.2`)
+4. **[Netgear GS305v3 & labels](04-gs305-switch-and-labels.md)**: switch ports, cables, and power adapters
+5. **[Bench test & expansion](05-bench-test-and-expansion.md)**: admin account setup, live phone test, optional 2nd AP
 
 ## Topology
 

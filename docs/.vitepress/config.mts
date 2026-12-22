@@ -4,7 +4,7 @@ import { defineConfig } from 'vitepress'
 export default defineConfig({
   title: 'Hallspeak Field Kit',
   description:
-    'Plug-and-play offline translation kit — ThinkPad X201, GL-AR750, TL-WA1201, GS305v3',
+    'Plug-and-play offline translation kit: ThinkPad X201, GL-AR750, TL-WA1201, GS305v3',
   base: '/event-translation-kit/',
   cleanUrls: true,
   themeConfig: {
@@ -53,7 +53,7 @@ export default defineConfig({
     },
     footer: {
       message: 'Hallspeak plug-n-play field kit documentation',
-      copyright: 'Offline hall translation — no venue Wi-Fi required',
+      copyright: 'Offline hall translation, no venue Wi-Fi required',
     },
   },
 })

@@ -1,4 +1,4 @@
-# Step 4 — Netgear GS305v3, Cables & Labels
+# Step 4: Netgear GS305v3, Cables & Labels
 
 The GS305v3 requires no configuration; label all ports, cables, and power adapters clearly so an event operator can assemble the kit without guesswork.
 
@@ -26,7 +26,7 @@ Flag both ends of the 3 cables:
 
 ## 3. Power adapters
 
-The WA1201 (**12V**) and GS305v3 (**5V**) both use DC barrel plugs — plugging 12V into the 5V switch will damage it. Label both ends of every cord and color-code matching barrel plugs and jacks with tape:
+The WA1201 (**12V**) and GS305v3 (**5V**) both use DC barrel plugs; plugging 12V into the 5V switch will damage it. Label both ends of every cord and color-code matching barrel plugs and jacks with tape:
 
 | Device | Adapter | Label |
 |--------|---------|-------|

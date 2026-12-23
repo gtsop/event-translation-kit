@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import getpass
 import os
 import shutil
 import subprocess
@@ -18,11 +17,15 @@ from hardware.base import (
     detect_ethernet_device,
     ensure_kit_ip,
     has_carrier,
+    install_signal_handlers,
     list_ipv4_cidrs,
     ping_host,
+    prompt_existing_secret,
+    prompt_new_secret,
     strip_non_kit_ips,
     strip_subnet_ips,
     temporary_subnet,
+    wait_for_ping,
 )
 
 from .wa1201_api import (
@@ -34,13 +37,13 @@ from .wa1201_api import (
     discover_and_cache_firmware,
     extract_firmware_file,
     validate_firmware_matches_hardware,
+    verify_wap_info,
 )
 
 CACHE_DIR = Path("/var/cache/hallspeak/wa1201")
 
 
 def _probe_api_state(eth_dev: str, ip: str) -> str:
-    """Return ``<protocol>:<state>`` (e.g. ``luci:initialized``) or ``unknown``."""
     try:
         _, info = connect_backend(ip, port=80, interface=eth_dev)
         if info.get("reachable"):
@@ -60,8 +63,6 @@ def _http_port_listening(eth_dev: str, ip: str) -> bool:
 
 
 class Wa1201WapDriver(WapDriver):
-    """Hardware driver for TP-Link TL-WA1201 (LuCI v1/v2 and MERProxy/TDDP v3+)."""
-
     driver_id: ClassVar[str] = "wa1201"
     driver_name: ClassVar[str] = "TP-Link TL-WA1201"
     factory_ip: ClassVar[str] = "192.168.0.254"
@@ -71,20 +72,21 @@ class Wa1201WapDriver(WapDriver):
 
     def check(self) -> List[CheckItem]:
         wap_final_ip = os.environ.get("WAP_FINAL_IP", "10.10.10.2")
+        want_ssid = os.environ.get("WAP_SSID", "Hallspeak-Audio")
         eth_dev = detect_ethernet_device()
         if not eth_dev:
-            return [CheckItem("FAIL", "Ethernet interface", "No wired Ethernet port detected on laptop", False)]
+            return [CheckItem("FAIL", "Ethernet interface", "No wired Ethernet port detected on laptop")]
 
         results: List[CheckItem] = []
         carrier = has_carrier(eth_dev)
 
         if carrier and ping_host(eth_dev, wap_final_ip, count=1, timeout=1):
-            results.append(CheckItem("OK", "WAP static IP", f"Reachable at {wap_final_ip} on {eth_dev}", False))
+            results.append(CheckItem("OK", "WAP static IP", f"Reachable at {wap_final_ip} on {eth_dev}"))
             api_state = _probe_api_state(eth_dev, wap_final_ip)
             if api_state.endswith(":initialized"):
                 proto = api_state.split(":", 1)[0]
                 results.append(
-                    CheckItem("OK", "Admin initialization", f"Initialized ({proto}) at http://{wap_final_ip}", False)
+                    CheckItem("OK", "Admin initialization", f"Initialized ({proto}) at http://{wap_final_ip}")
                 )
             elif api_state.endswith(":uninitialized"):
                 proto = api_state.split(":", 1)[0]
@@ -97,16 +99,13 @@ class Wa1201WapDriver(WapDriver):
                     )
                 )
             elif _http_port_listening(eth_dev, wap_final_ip):
-                results.append(
-                    CheckItem("OK", "WAP management UI", f"HTTP listening at http://{wap_final_ip}", False)
-                )
+                results.append(CheckItem("OK", "WAP management UI", f"HTTP listening at http://{wap_final_ip}"))
             else:
                 results.append(
                     CheckItem(
                         "WARN",
                         "WAP management UI",
                         f"Ping succeeded at {wap_final_ip}, but HTTP :80 did not respond",
-                        False,
                     )
                 )
         else:
@@ -123,7 +122,7 @@ class Wa1201WapDriver(WapDriver):
                     CheckItem(
                         "FAIL",
                         "WAP configuration",
-                        f"Factory {self.driver_name} detected at {self.factory_ip} ({factory_state}); ready for headless setup -> {wap_final_ip}",
+                        f"Factory {self.driver_name} detected at {self.factory_ip} ({factory_state}); ready for setup -> {wap_final_ip}",
                         True,
                     )
                 )
@@ -133,7 +132,6 @@ class Wa1201WapDriver(WapDriver):
                         "WARN",
                         "WAP reachability",
                         f"Ethernet cable unplugged on {eth_dev} (cannot probe {wap_final_ip})",
-                        False,
                     )
                 )
             else:
@@ -142,7 +140,6 @@ class Wa1201WapDriver(WapDriver):
                         "WARN",
                         "WAP reachability",
                         f"No reply at {wap_final_ip} or factory {self.factory_ip} on {eth_dev} (check 12V power & Port 3)",
-                        False,
                     )
                 )
 
@@ -170,11 +167,12 @@ class Wa1201WapDriver(WapDriver):
                 bad_dfs = False
                 good_5 = False
                 for line in lines:
-                    if not line.startswith("Hallspeak-Audio:"):
+                    parts = line.rsplit(":", 3)
+                    if len(parts) < 4:
                         continue
-                    parts = line.split(":")
-                    chan = parts[1] if len(parts) > 1 else ""
-                    freq = parts[2] if len(parts) > 2 else ""
+                    ssid_raw, chan, freq, _ = parts
+                    if ssid_raw.replace("\\:", ":") != want_ssid:
+                        continue
                     if freq.startswith("2"):
                         bad_24 = True
                     elif chan.isdigit():
@@ -189,7 +187,7 @@ class Wa1201WapDriver(WapDriver):
                         CheckItem(
                             "FAIL",
                             "WAP 2.4 GHz radio",
-                            "Hallspeak-Audio is broadcasting on 2.4 GHz (disable 2.4 GHz on WAP)",
+                            f"{want_ssid} is broadcasting on 2.4 GHz (disable 2.4 GHz on WAP)",
                             True,
                         )
                     )
@@ -198,71 +196,16 @@ class Wa1201WapDriver(WapDriver):
                         CheckItem(
                             "FAIL",
                             "WAP 5 GHz channel",
-                            "Hallspeak-Audio is on a DFS channel 52-144 (move to 36/40/44/48)",
+                            f"{want_ssid} is on a DFS channel 52-144 (move to 36/40/44/48)",
                             True,
                         )
                     )
                 elif good_5:
                     results.append(
-                        CheckItem(
-                            "OK",
-                            "WAP 5 GHz broadcast",
-                            "Hallspeak-Audio visible on non-DFS 5 GHz channel",
-                            False,
-                        )
+                        CheckItem("OK", "WAP 5 GHz broadcast", f"{want_ssid} visible on non-DFS 5 GHz channel")
                     )
 
         return results
-
-    @staticmethod
-    def _prompt_new_admin_password(current_pass: str, new_pass: str, *, allow_keep: bool) -> str:
-        if 8 <= len(new_pass) <= 32:
-            return new_pass
-        while True:
-            if allow_keep and 6 <= len(current_pass) <= 32:
-                p1 = getpass.getpass(
-                    "Choose new WAP admin password after reset (8-32 chars, or Enter to keep current): "
-                )
-                if not p1:
-                    return current_pass
-            else:
-                p1 = getpass.getpass("Choose new WAP admin password (8-32 ASCII characters): ")
-            if not (8 <= len(p1) <= 32):
-                print("Admin password must be between 8 and 32 characters.", file=sys.stderr)
-                continue
-            p2 = getpass.getpass("Confirm new WAP admin password: ")
-            if p1 != p2:
-                print("Passwords did not match; try again.", file=sys.stderr)
-                continue
-            return p1
-
-    @staticmethod
-    def _prompt_existing_admin_password(host: str, current_pass: str) -> str:
-        if current_pass:
-            return current_pass
-        return getpass.getpass(f"Enter current WAP admin password for http://{host}: ")
-
-    @staticmethod
-    def _prompt_wifi_password(ssid: str, wifi_pass: str, existing_psk: str, *, reset: bool) -> str:
-        if 8 <= len(wifi_pass) <= 63:
-            return wifi_pass
-        while True:
-            if existing_psk and 8 <= len(existing_psk) <= 63 and not reset:
-                p1 = getpass.getpass(
-                    f"Enter WPA2 password for '{ssid}' (8-63 chars, or Enter to keep existing): "
-                )
-                if not p1:
-                    return existing_psk
-            else:
-                p1 = getpass.getpass(f"Choose WPA2 password for '{ssid}' Wi-Fi (8-63 ASCII characters): ")
-            if not (8 <= len(p1) <= 63):
-                print("Wi-Fi password must be between 8 and 63 characters.", file=sys.stderr)
-                continue
-            p2 = getpass.getpass(f"Confirm WPA2 password for '{ssid}': ")
-            if p1 != p2:
-                print("Passwords did not match; try again.", file=sys.stderr)
-                continue
-            return p1
 
     @staticmethod
     def _wait_for_api(eth_dev: str, ip: str, max_tries: int = 30) -> str:
@@ -273,16 +216,16 @@ class Wa1201WapDriver(WapDriver):
             time.sleep(2)
         return "unknown"
 
-    def _complete_oobe(
-        self,
-        eth_dev: str,
-        ip: str,
-        proto_state: str,
-        current_pass: str,
-        new_pass: str,
-    ) -> Tuple[str, str]:
-        print(f"==> WAP at {ip} is factory-fresh ({proto_state}); setting initial admin password via HTTP API...")
-        chosen = self._prompt_new_admin_password(current_pass, new_pass, allow_keep=False)
+    def _complete_oobe(self, eth_dev: str, ip: str, proto_state: str, new_pass: str) -> Tuple[str, str]:
+        print(f"==> WAP at {ip} is factory-fresh ({proto_state}); setting initial admin password...")
+        chosen = prompt_new_secret(
+            "WAP admin password",
+            preset=new_pass,
+            min_len=8,
+            max_len=32,
+            ascii_only=True,
+            env_hint="WAP_PASSWORD",
+        )
         backend, probe_info = connect_backend(ip, port=80, interface=eth_dev)
         if probe_info.get("state") == "uninitialized":
             backend.init_password(chosen)
@@ -318,50 +261,8 @@ class Wa1201WapDriver(WapDriver):
         if post_state == "unknown":
             raise RuntimeError(f"WAP answered ping at {found_ip}, but HTTP management API did not come ready.")
         if post_state.endswith(":uninitialized"):
-            current_pass, new_pass = self._complete_oobe(eth_dev, found_ip, post_state, current_pass, new_pass)
+            current_pass, new_pass = self._complete_oobe(eth_dev, found_ip, post_state, new_pass)
         return found_ip, current_pass, new_pass
-
-    @staticmethod
-    def _verify_settings(
-        eth_dev: str,
-        ip: str,
-        admin_pass: str,
-        *,
-        expected_ssid: str,
-        expected_channel: int,
-        expected_htmode: str,
-        expected_isolate: bool,
-        expected_ip: str,
-    ) -> None:
-        backend, _ = connect_backend(ip, port=80, interface=eth_dev)
-        backend.login(admin_pass)
-        info = backend.get_info()
-        problems: List[str] = []
-        if info.get("mode") != "ap":
-            problems.append(f"mode={info.get('mode')!r} (expected 'ap')")
-        if info.get("wifi_2g_enable") != "off":
-            problems.append(f"wifi_2g_enable={info.get('wifi_2g_enable')!r} (expected 'off')")
-        if info.get("wifi_5g_enable") != "on":
-            problems.append(f"wifi_5g_enable={info.get('wifi_5g_enable')!r} (expected 'on')")
-        if info.get("ssid_5g") != expected_ssid:
-            problems.append(f"ssid_5g={info.get('ssid_5g')!r} (expected {expected_ssid!r})")
-        if str(info.get("channel_5g")) != str(expected_channel):
-            problems.append(f"channel_5g={info.get('channel_5g')!r} (expected '{expected_channel}')")
-        if str(info.get("htmode_5g")) != str(expected_htmode):
-            problems.append(f"htmode_5g={info.get('htmode_5g')!r} (expected '{expected_htmode}')")
-        if info.get("wps_enable") != "off":
-            problems.append(f"wps_enable={info.get('wps_enable')!r} (expected 'off')")
-        if info.get("portal_enable") != "off":
-            problems.append(f"portal_enable={info.get('portal_enable')!r} (expected 'off')")
-        if info.get("dhcp_enable") != "off":
-            problems.append(f"dhcp_enable={info.get('dhcp_enable')!r} (expected 'off')")
-        want_iso = "on" if expected_isolate else "off"
-        if info.get("isolate_5g") != want_iso:
-            problems.append(f"isolate_5g={info.get('isolate_5g')!r} (expected {want_iso!r})")
-        if info.get("lan_ip") != expected_ip:
-            problems.append(f"lan_ip={info.get('lan_ip')!r} (expected {expected_ip!r})")
-        if problems:
-            raise WapError("Post-configuration verification mismatches: " + "; ".join(problems))
 
     def configure(
         self,
@@ -380,6 +281,7 @@ class Wa1201WapDriver(WapDriver):
         finish_mode: bool = False,
         target_ip: Optional[str] = None,
     ) -> None:
+        install_signal_handlers()
         wap_final_ip = final_ip or os.environ.get("WAP_FINAL_IP", "10.10.10.2")
         gw_ip = router_ip or os.environ.get("ROUTER_FINAL_IP", "10.10.10.1")
         hallspeak_ip = os.environ.get("HALLSPEAK_IP", "10.10.10.10")
@@ -445,14 +347,11 @@ class Wa1201WapDriver(WapDriver):
             return
 
         subprocess.run(["ip", "link", "set", eth_dev, "up"], check=True)
-        added_temp_ip = False
         tmp_dir = Path(tempfile.mkdtemp(prefix="wa1201-fw-"))
 
         def ensure_temp_ip() -> None:
-            nonlocal added_temp_ip
             if not any(c.startswith("192.168.0.") for c in list_ipv4_cidrs(eth_dev)):
                 subprocess.run(["ip", "addr", "replace", self.factory_setup_cidr, "dev", eth_dev], check=True)
-                added_temp_ip = True
 
         try:
             active_ip = target_ip or ""
@@ -489,14 +388,25 @@ class Wa1201WapDriver(WapDriver):
                 started_uninitialized = True
                 if reset:
                     print("==> WAP is already in factory-fresh state; skipping redundant reset.")
-                current_pass, new_pass = self._complete_oobe(
-                    eth_dev, active_ip, api_state, current_pass, new_pass
-                )
+                current_pass, new_pass = self._complete_oobe(eth_dev, active_ip, api_state, new_pass)
             else:
-                current_pass = self._prompt_existing_admin_password(active_ip, current_pass)
+                current_pass = prompt_existing_secret(
+                    f"Enter current WAP admin password for http://{active_ip}: ",
+                    current_pass,
+                    "WAP_CURRENT_PASSWORD or WAP_PASSWORD",
+                )
                 if reset:
-                    new_pass = self._prompt_new_admin_password(current_pass, new_pass, allow_keep=True)
-                elif not new_pass:
+                    new_pass = prompt_new_secret(
+                        "new WAP admin password after reset",
+                        preset=new_pass,
+                        keep_value=current_pass,
+                        allow_keep=True,
+                        min_len=8,
+                        max_len=32,
+                        ascii_only=True,
+                        env_hint="WAP_PASSWORD",
+                    )
+                elif not new_pass and 8 <= len(current_pass) <= 32:
                     new_pass = current_pass
 
             print(f"==> Authenticating to {self.driver_name} HTTP API at {active_ip}...")
@@ -565,7 +475,7 @@ class Wa1201WapDriver(WapDriver):
 
                 if fw_bin_to_flash:
                     print(
-                        f"==> Uploading and flashing firmware ({fw_target_label}; do NOT unplug 12V power, takes ~2-3 minutes)..."
+                        f"==> Uploading and flashing firmware ({fw_target_label}; do NOT unplug 12V power, ~2-3 minutes)..."
                     )
                     validate_firmware_matches_hardware(fw_bin_to_flash, hw_major)
                     backend, _ = connect_backend(active_ip, port=80, interface=eth_dev)
@@ -581,7 +491,16 @@ class Wa1201WapDriver(WapDriver):
                     info = backend.get_info()
                     print(f"==> WAP running firmware: {info.get('firmware_version', 'unknown')}")
 
-            wifi_pass = self._prompt_wifi_password(ssid, wifi_pass, existing_psk, reset=reset)
+            wifi_pass = prompt_new_secret(
+                f"WPA2 password for {ssid!r}",
+                preset=wifi_pass,
+                keep_value="" if reset else existing_psk,
+                allow_keep=not reset,
+                min_len=8,
+                max_len=63,
+                ascii_only=True,
+                env_hint="WAP_WIFI_PASSWORD",
+            )
 
             cfg_payload: Dict[str, Any] = {
                 "ssid": ssid,
@@ -614,18 +533,10 @@ class Wa1201WapDriver(WapDriver):
                 backend.configure(cfg_payload)
 
             strip_subnet_ips(eth_dev, "192.168.0.")
-            added_temp_ip = False
             ensure_kit_ip(eth_dev, hallspeak_ip)
 
             print(f"==> Waiting for {self.driver_name} to answer at {wap_final_ip}...")
-            reachable = False
-            for _ in range(45):
-                if ping_host(eth_dev, wap_final_ip, count=1, timeout=1):
-                    reachable = True
-                    break
-                time.sleep(1)
-
-            if not reachable:
+            if not wait_for_ping(eth_dev, wap_final_ip, attempts=45, interval=1.0):
                 raise RuntimeError(
                     f"WAP did not answer ping at {wap_final_ip} within 45s (give it another 20s or power-cycle it)."
                 )
@@ -634,10 +545,10 @@ class Wa1201WapDriver(WapDriver):
                 raise RuntimeError(f"WAP answered ping at {wap_final_ip}, but HTTP API did not respond in time.")
 
             print(f"==> Verifying applied settings via HTTP API at {wap_final_ip}...")
-            self._verify_settings(
-                eth_dev,
-                wap_final_ip,
-                current_pass,
+            backend, _ = connect_backend(wap_final_ip, port=80, interface=eth_dev)
+            backend.login(current_pass)
+            verify_wap_info(
+                backend.get_info(),
                 expected_ssid=ssid,
                 expected_channel=channel,
                 expected_htmode=htmode,
@@ -655,11 +566,6 @@ class Wa1201WapDriver(WapDriver):
                 f"- Static LAN IP: {wap_final_ip}/24 (gateway {gw_ip})"
             )
         finally:
-            if added_temp_ip:
-                subprocess.run(
-                    ["ip", "addr", "del", self.factory_setup_cidr, "dev", eth_dev],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    check=False,
-                )
+            if os.geteuid() == 0:
+                strip_subnet_ips(eth_dev, "192.168.0.")
             shutil.rmtree(tmp_dir, ignore_errors=True)

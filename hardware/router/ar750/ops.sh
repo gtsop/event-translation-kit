@@ -1,25 +1,29 @@
 #!/usr/bin/env bash
-# OpenWrt SSH ControlMaster, sysupgrade, and UCI provisioning helpers for GL-AR750.
+# OpenWrt SSH ControlMaster, sysupgrade, and UCI helpers for GL-AR750.
 set -euo pipefail
 
 CMD="${1:?missing ops subcommand}"
 shift
 
-CTRL_SOCK="/tmp/ar750-ssh-$$"
-ASKPASS_SCRIPT="$(mktemp /tmp/ar750-askpass.XXXXXX)"
-chmod 700 "${ASKPASS_SCRIPT}"
+WORK_DIR="$(mktemp -d /tmp/ar750-ops.XXXXXX)"
+chmod 700 "${WORK_DIR}"
+CTRL_SOCK="${WORK_DIR}/ctrl.sock"
+ASKPASS_SCRIPT="${WORK_DIR}/askpass.sh"
+ERR_FILE="${WORK_DIR}/ssh.err"
+
 cat >"${ASKPASS_SCRIPT}" <<'EOF'
 #!/bin/sh
 printf '%s\n' "${AR750_ASKPASS_SECRET:-}"
 EOF
+chmod 700 "${ASKPASS_SCRIPT}"
 
 cleanup() {
   if [[ -S "${CTRL_SOCK}" ]]; then
     ssh -S "${CTRL_SOCK}" -O exit root@dummy >/dev/null 2>&1 || rm -f "${CTRL_SOCK}"
   fi
-  rm -f "${ASKPASS_SCRIPT}"
+  rm -rf "${WORK_DIR}"
 }
-trap cleanup EXIT
+trap cleanup EXIT INT TERM HUP
 
 SSH_OPTS=(
   -o StrictHostKeyChecking=no
@@ -57,9 +61,9 @@ case "${CMD}" in
 
   read-info)
     host="${1:?missing host}"
-    err_file="$(mktemp /tmp/ar750-ssh-err.XXXXXX)"
     auth_failures=0
     for attempt in $(seq 1 10); do
+      : >"${ERR_FILE}"
       if out="$(run_ssh "${host}" '
         set -eu
         if [ ! -f /etc/openwrt_release ] || ! command -v uci >/dev/null 2>&1; then
@@ -69,12 +73,11 @@ case "${CMD}" in
         board="$(cat /tmp/sysinfo/board_name 2>/dev/null || awk -F": " "/machine/ {print tolower(\$NF)}" /proc/cpuinfo || true)"
         ver="$(tr -d "[:space:]" </etc/glversion 2>/dev/null || echo "unknown")"
         printf "%s\t%s\n" "${board}" "${ver}"
-      ' 2>"${err_file}")"; then
-        rm -f "${err_file}"
+      ' 2>"${ERR_FILE}")"; then
         printf '%s\n' "${out}"
         exit 0
       fi
-      if grep -qi "permission denied" "${err_file}" 2>/dev/null; then
+      if grep -qi "permission denied" "${ERR_FILE}" 2>/dev/null; then
         auth_failures=$((auth_failures + 1))
         if (( auth_failures >= 2 )); then
           break
@@ -82,7 +85,6 @@ case "${CMD}" in
       fi
       (( attempt < 10 )) && sleep 2
     done
-    rm -f "${err_file}"
     exit 1
     ;;
 
@@ -91,21 +93,28 @@ case "${CMD}" in
     fw_file="${2:?missing fw_file}"
     fw_sha256="${3:?missing fw_sha256}"
     clean_flash="${4:-0}"
-    sysupgrade_flags=""
-    [[ "${clean_flash}" == "1" ]] && sysupgrade_flags="-n"
 
     run_ssh "${host}" 'wifi down >/dev/null 2>&1 || true; rm -f /tmp/firmware.bin; cat >/tmp/firmware.bin' <"${fw_file}"
-    run_ssh "${host}" "
-      set -eu
-      got_sha=\$(sha256sum /tmp/firmware.bin | awk '{print tolower(\$1)}')
-      if [ \"\${got_sha}\" != \"${fw_sha256}\" ]; then
-        echo \"Router SHA-256 mismatch: \${got_sha} != ${fw_sha256}\" >&2
-        rm -f /tmp/firmware.bin
-        exit 1
-      fi
-      sysupgrade -T /tmp/firmware.bin
-    "
-    run_ssh "${host}" "nohup sysupgrade ${sysupgrade_flags} /tmp/firmware.bin >/tmp/sysupgrade.log 2>&1 </dev/null & sleep 2" || true
+    run_ssh "${host}" /bin/sh -s -- "${fw_sha256}" <<'VERIFY_FW_EOF'
+set -eu
+want_sha="$1"
+got_sha="$(sha256sum /tmp/firmware.bin | awk '{print tolower($1)}')"
+if [ "${got_sha}" != "${want_sha}" ]; then
+  echo "Router SHA-256 mismatch: ${got_sha} != ${want_sha}" >&2
+  rm -f /tmp/firmware.bin
+  exit 1
+fi
+sysupgrade -T /tmp/firmware.bin
+VERIFY_FW_EOF
+    run_ssh "${host}" /bin/sh -s -- "${clean_flash}" <<'RUN_SYSUPGRADE_EOF' || true
+clean_flash="$1"
+if [ "${clean_flash}" = "1" ]; then
+  nohup sysupgrade -n /tmp/firmware.bin >/tmp/sysupgrade.log 2>&1 </dev/null &
+else
+  nohup sysupgrade /tmp/firmware.bin >/tmp/sysupgrade.log 2>&1 </dev/null &
+fi
+sleep 2
+RUN_SYSUPGRADE_EOF
     ;;
 
   factory-reset)

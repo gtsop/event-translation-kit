@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Interactive Hallspeak Kit TUI: live status dashboard + automated setup/fix orchestrator."""
+"""Interactive Hallspeak Kit TUI and CLI compliance checker."""
 
 from __future__ import annotations
 
@@ -13,31 +13,25 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from hallspeak_kit.checks import collect_all_checks, format_checks_report
-from hallspeak_kit.common import require_root
+from hallspeak_kit.common import add_hardware_override_args, require_root
 from hallspeak_kit.tui import launch_tui
+from hardware.base import install_signal_handlers
 from hardware.registry import HardwareRegistry
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        description="Hallspeak Kit setup & live compliance dashboard.",
-    )
+    parser = argparse.ArgumentParser(description="Hallspeak Kit setup & live compliance dashboard.")
     parser.add_argument("positional_mode", nargs="?", choices=["status"], help=argparse.SUPPRESS)
     parser.add_argument("-c", "--check", action="store_true", help="Print non-interactive status report")
     parser.add_argument("--json", action="store_true", help="Emit raw status JSON")
     parser.add_argument("--select-only", action="store_true", help="Select and save hardware models only")
     parser.add_argument("--no-sudo", action="store_true", help="Run TUI read-only without sudo elevation")
-    parser.add_argument(
-        "-y", "--yes", "--non-interactive", dest="auto_yes", action="store_true", help="Non-interactive defaults"
-    )
-    parser.add_argument("--laptop", help="Laptop driver ID")
-    parser.add_argument("--router", help="Router driver ID")
-    parser.add_argument("--wap", help="WAP driver ID")
-    parser.add_argument("--switch", help="Switch driver ID")
+    add_hardware_override_args(parser, include_reselect=False)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
+    install_signal_handlers()
     args = build_parser().parse_args(argv)
     registry = HardwareRegistry()
 

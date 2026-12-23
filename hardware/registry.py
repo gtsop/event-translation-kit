@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import inspect
 import os
 import sys
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional, Type, TypeVar, overload
+from typing import Dict, List, Literal, Mapping, Optional, Type, overload
 
 from .base import (
     CATEGORIES,
@@ -20,9 +20,9 @@ from .base import (
     RouterDriver,
     SwitchDriver,
     WapDriver,
+    read_kv_file,
+    update_kv_file,
 )
-
-TDriver = TypeVar("TDriver", bound=HardwareDriver)
 
 CATEGORY_BASE_CLASSES: Dict[HardwareCategory, Type[HardwareDriver]] = {
     "laptop": LaptopDriver,
@@ -48,19 +48,17 @@ ENV_OVERRIDE_KEYS: Dict[HardwareCategory, str] = {
 
 @dataclass(frozen=True)
 class HardwareSelection:
-    """Resolved driver IDs for all four roles in the kit."""
-
     laptop: str
     router: str
     wap: str
     switch: str
 
     def get(self, category: HardwareCategory) -> str:
-        return getattr(self, category)
+        return str(getattr(self, category))
 
 
 class HardwareRegistry:
-    """Discovers concrete ``HardwareDriver`` classes and manages ``hardware.conf``."""
+    """Discovers concrete ``HardwareDriver`` classes and persists ``hardware.conf``."""
 
     def __init__(
         self,
@@ -76,8 +74,7 @@ class HardwareRegistry:
         self._discover_all()
 
     def _discover_all(self) -> None:
-        default_root = Path(__file__).resolve().parent
-        use_pkg_import = self.hardware_root == default_root
+        use_pkg_import = self.hardware_root == Path(__file__).resolve().parent
         for cat in CATEGORIES:
             cat_dir = self.hardware_root / cat
             if not cat_dir.is_dir():
@@ -90,7 +87,7 @@ class HardwareRegistry:
                 if use_pkg_import:
                     module = importlib.import_module(f"hardware.{cat}.{model_dir.name}.driver")
                 else:
-                    mod_name = f"_hallspeak_custom_hw_{abs(hash(str(driver_py)))}_{cat}_{model_dir.name}"
+                    mod_name = f"_hallspeak_hw_{abs(hash(str(driver_py)))}_{cat}_{model_dir.name}"
                     module = sys.modules.get(mod_name)
                     if module is None:
                         spec = importlib.util.spec_from_file_location(mod_name, driver_py)
@@ -111,11 +108,9 @@ class HardwareRegistry:
                         break
 
     def list_driver_classes(self, category: HardwareCategory) -> List[Type[HardwareDriver]]:
-        """Return all discovered driver classes for ``category`` in deterministic order."""
         return [self._classes[category][k] for k in sorted(self._classes[category])]
 
     def list_drivers(self, category: HardwareCategory) -> List[Dict[str, str]]:
-        """Return ``[{"id": ..., "name": ...}, ...]`` metadata for ``category``."""
         return [
             {"id": cls.driver_id, "name": cls.driver_name}
             for cls in self.list_driver_classes(category)
@@ -141,7 +136,6 @@ class HardwareRegistry:
     def get_driver(self, category: Literal["switch"], driver_id: str) -> SwitchDriver: ...
 
     def get_driver(self, category: HardwareCategory, driver_id: str) -> HardwareDriver:
-        """Instantiate the concrete driver class for ``(category, driver_id)``."""
         cls = self._classes.get(category, {}).get(driver_id)
         if cls is None:
             available = ", ".join(sorted(self._classes.get(category, {}))) or "none"
@@ -171,70 +165,28 @@ class HardwareRegistry:
         return drv
 
     def read_state_all(self) -> Dict[str, str]:
-        """Parse key=value pairs from ``self.state_file``."""
-        if not self.state_file.is_file():
-            return {}
-        data: Dict[str, str] = {}
-        try:
-            for raw in self.state_file.read_text(encoding="utf-8").splitlines():
-                line = raw.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                key, val = line.split("=", 1)
-                data[key.strip()] = val.strip().strip("\"'")
-        except OSError:
-            return {}
-        return data
+        return read_kv_file(self.state_file)
 
     def get_state(self, key: str, default: str = "") -> str:
         return self.read_state_all().get(key, default)
 
     def set_state(self, key: str, value: str, *, require_root: bool = True) -> None:
-        """Idempotently set ``key=value`` in ``self.state_file``."""
         if require_root and os.geteuid() != 0:
             return
-        self.state_file.parent.mkdir(parents=True, exist_ok=True)
-        lines: List[str] = []
-        replaced = False
-        if self.state_file.is_file():
-            for raw in self.state_file.read_text(encoding="utf-8").splitlines():
-                if raw.startswith(f"{key}="):
-                    lines.append(f"{key}={value}")
-                    replaced = True
-                else:
-                    lines.append(raw)
-        if not replaced:
-            lines.append(f"{key}={value}")
-        rendered = "\n".join(lines) + "\n"
-
-        if self.state_file.is_file():
-            try:
-                if self.state_file.read_text(encoding="utf-8") == rendered:
-                    return
-            except OSError:
-                pass
-
-        fd, tmp_path = tempfile.mkstemp(dir=str(self.state_file.parent), prefix=".hwconf.")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fp:
-                fp.write(rendered)
-            os.chmod(tmp_path, 0o644)
-            os.replace(tmp_path, self.state_file)
-        finally:
-            if os.path.exists(tmp_path):
-                os.unlink(tmp_path)
+        update_kv_file(self.state_file, {key: value})
 
     def has_saved_profile(self) -> bool:
         if not self.state_file.is_file():
             return False
         state = self.read_state_all()
         return all(
-            self.driver_exists(cat, os.environ.get(ENV_OVERRIDE_KEYS[cat]) or state.get(STATE_KEYS[cat], ""))
+            self.driver_exists(
+                cat, os.environ.get(ENV_OVERRIDE_KEYS[cat]) or state.get(STATE_KEYS[cat], "")
+            )
             for cat in CATEGORIES
         )
 
     def load_saved_or_default_selection(self) -> HardwareSelection:
-        """Return saved/env driver IDs, falling back to the first supported driver per role."""
         state = self.read_state_all()
         resolved: Dict[str, str] = {}
         for cat in CATEGORIES:
@@ -251,13 +203,18 @@ class HardwareRegistry:
         )
 
     def save_selection(self, selection: HardwareSelection, *, require_root: bool = True) -> None:
+        if require_root and os.geteuid() != 0:
+            return
         prev_switch = self.get_state("SWITCH_MODEL")
-        self.set_state("LAPTOP_MODEL", selection.laptop, require_root=require_root)
-        self.set_state("ROUTER_MODEL", selection.router, require_root=require_root)
-        self.set_state("WAP_MODEL", selection.wap, require_root=require_root)
-        self.set_state("SWITCH_MODEL", selection.switch, require_root=require_root)
+        updates: Dict[str, str] = {
+            "LAPTOP_MODEL": selection.laptop,
+            "ROUTER_MODEL": selection.router,
+            "WAP_MODEL": selection.wap,
+            "SWITCH_MODEL": selection.switch,
+        }
         if prev_switch and prev_switch != selection.switch:
-            self.set_state("SWITCH_LABELS_CONFIRMED", "0", require_root=require_root)
+            updates["SWITCH_LABELS_CONFIRMED"] = "0"
+        update_kv_file(self.state_file, updates)
 
     def prompt_category_model(
         self,
@@ -269,7 +226,9 @@ class HardwareRegistry:
     ) -> str:
         drivers = self.list_drivers(category)
         if not drivers:
-            raise RuntimeError(f"No supported {category} drivers found under {self.hardware_root / category}")
+            raise RuntimeError(
+                f"No supported {category} drivers found under {self.hardware_root / category}"
+            )
 
         if current_val and not self.driver_exists(category, current_val):
             print(
@@ -282,11 +241,10 @@ class HardwareRegistry:
             return current_val
 
         default_idx = 0
-        if current_val:
-            for idx, item in enumerate(drivers):
-                if item["id"] == current_val:
-                    default_idx = idx
-                    break
+        for idx, item in enumerate(drivers):
+            if item["id"] == current_val:
+                default_idx = idx
+                break
 
         if auto_yes or not sys.stdin.isatty():
             if current_val:
@@ -297,14 +255,12 @@ class HardwareRegistry:
                 f"Multiple {category} drivers exist; pass --{category} <id> in non-interactive mode."
             )
 
-        label = CATEGORY_LABELS[category]
-        print(f"\nSupported {label} hardware:", file=sys.stderr)
+        print(f"\nSupported {CATEGORY_LABELS[category]} hardware:", file=sys.stderr)
         for idx, item in enumerate(drivers, start=1):
             print(f"  {idx}) {item['name']} [{item['id']}]", file=sys.stderr)
 
         while True:
-            prompt = f"Select {category} [{default_idx + 1}: {drivers[default_idx]['id']}]: "
-            sys.stderr.write(prompt)
+            sys.stderr.write(f"Select {category} [{default_idx + 1}: {drivers[default_idx]['id']}]: ")
             sys.stderr.flush()
             choice = sys.stdin.readline().strip()
             if not choice:
@@ -329,29 +285,29 @@ class HardwareRegistry:
         overrides: Optional[Mapping[str, Optional[str]]] = None,
         require_root: bool = True,
     ) -> HardwareSelection:
-        """Resolve all four hardware driver IDs, prompting if needed, and persist them."""
         state = self.read_state_all()
         ovr = overrides or {}
         initial: Dict[HardwareCategory, str] = {}
         for cat in CATEGORIES:
-            cli_val = ovr.get(cat) or ""
-            env_val = os.environ.get(ENV_OVERRIDE_KEYS[cat], "")
-            saved_val = state.get(STATE_KEYS[cat], "")
-            initial[cat] = cli_val or env_val or saved_val
+            initial[cat] = (
+                (ovr.get(cat) or "")
+                or os.environ.get(ENV_OVERRIDE_KEYS[cat], "")
+                or state.get(STATE_KEYS[cat], "")
+            )
 
         missing_any = any(not self.driver_exists(cat, initial[cat]) for cat in CATEGORIES)
         if (force_prompt or missing_any) and not auto_yes and sys.stdin.isatty():
             print("==> Select kit hardware models (press Enter to accept the default)", file=sys.stderr)
 
-        chosen: Dict[HardwareCategory, str] = {}
-        for cat in CATEGORIES:
-            chosen[cat] = self.prompt_category_model(
+        chosen = {
+            cat: self.prompt_category_model(
                 cat,
                 initial[cat],
                 force_prompt=force_prompt,
                 auto_yes=auto_yes,
             )
-
+            for cat in CATEGORIES
+        }
         selection = HardwareSelection(
             laptop=chosen["laptop"],
             router=chosen["router"],
@@ -374,7 +330,6 @@ class HardwareRegistry:
         force_prompt: bool = False,
         auto_yes: bool = False,
     ) -> str:
-        """Resolve a single hardware role's driver ID."""
         state = self.read_state_all()
         current = (
             (cli_override or "")

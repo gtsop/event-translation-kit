@@ -4,12 +4,12 @@ Offline Hallspeak field kit built from four roles: **laptop**, **router**, **WAP
 
 ## Supported hardware
 
-| Role | Supported model | Driver class |
-|------|-----------------|--------------|
-| **Laptop** | Lenovo ThinkPad X201 | `hardware.laptop.x201` (`X201LaptopDriver`) |
-| **Router** | GL.iNet GL-AR750 | `hardware.router.ar750` (`Ar750RouterDriver`) |
-| **WAP** | TP-Link TL-WA1201 | `hardware.wap.wa1201` (`Wa1201WapDriver`) |
-| **Switch** | Netgear GS305v3 | `hardware.switch.gs305v3` (`Gs305v3SwitchDriver`) |
+| Role | Supported model | Driver class | Setup guide |
+|------|-----------------|--------------|-------------|
+| **Laptop** | Lenovo ThinkPad X201 | `hardware.laptop.x201` (`X201LaptopDriver`) | [`docs/setup/01-laptop.md`](docs/setup/01-laptop.md) |
+| **Router** | GL.iNet GL-AR750 | `hardware.router.ar750` (`Ar750RouterDriver`) | [`docs/setup/02-router.md`](docs/setup/02-router.md) |
+| **WAP** | TP-Link TL-WA1201 | `hardware.wap.wa1201` (`Wa1201WapDriver`) | [`docs/setup/03-wap.md`](docs/setup/03-wap.md) |
+| **Switch** | Netgear GS305v3 | `hardware.switch.gs305v3` (`Gs305v3SwitchDriver`) | [`docs/setup/04-switch-and-labels.md`](docs/setup/04-switch-and-labels.md) |
 
 ## Architecture
 

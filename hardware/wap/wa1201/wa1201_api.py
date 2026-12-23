@@ -1,17 +1,12 @@
-#!/usr/bin/env python3
-"""Headless HTTP provisioning client for TP-Link TL-WA1201 access points.
+"""HTTP provisioning client for TP-Link TL-WA1201 access points.
 
-Supports both TP-Link firmware stacks shipped across TL-WA1201 hardware revisions:
-  1. LuCI HTTP API (/cgi-bin/luci/;stok=<token>/...) on TL-WA1201 v1/v2,
-     supporting both RSA-password-only and full AES-128-CBC + RSA session signing.
-  2. TDDP / MERProxy HTTP API (/?code=<op>&asyn=<0|1>&id=<token>) on TL-WA1201 v3+,
-     supporting both plain MERProxy and GDPR AES-128-CBC + RSA transport encryption.
-
-Uses only Python 3 standard library plus python3-cryptography (preinstalled on
-Ubuntu/Xubuntu 24.04) with an automatic openssl CLI fallback.
+Supports both firmware stacks shipped across TL-WA1201 hardware revisions:
+- LuCI HTTP API (/cgi-bin/luci/;stok=<token>/...) on TL-WA1201 v1/v2
+- TDDP / MERProxy HTTP API (/?code=<op>&asyn=<0|1>&id=<token>) on TL-WA1201 v3+
 """
 
-import argparse
+from __future__ import annotations
+
 import base64
 import hashlib
 import http.client
@@ -21,17 +16,13 @@ import os
 import re
 import secrets
 import shutil
-import socket
 import subprocess
-import sys
-import time
-import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
 from typing import Any, Dict, List, Optional, Tuple
 
-SO_BINDTODEVICE = getattr(socket, "SO_BINDTODEVICE", 25)
+from hardware.base import BoundHTTPConnection
 
 TDDP_DEFAULT_KEY = "RDpbLfCPsJZ7fiv"
 TDDP_DEFAULT_DICT = (
@@ -41,33 +32,21 @@ TDDP_DEFAULT_DICT = (
     "LEal1h0t9YQW0Ko7oBwmCAHoic4HYbUyVeU3sfQ1xtXcPcf1aT303wAQhv66qzW"
 )
 
-# TDDP HTTP operation codes (MERProxy)
-HTTP_INSTRUCT = 0
 HTTP_WRITE = 1
 HTTP_READ = 2
 HTTP_UPLOAD = 3
 HTTP_RESET = 5
-HTTP_REBOOT = 6
 HTTP_AUTH = 7
 HTTP_CHGPWD = 10
 HTTP_CHGMODE = 13
 HTTP_OP_GDPRCFG = 16
-
-# TDDP DataBlock IDs
-DEVICE_DATA_ID = 0
-SYSTEM_DATA_ID = 1
-LAN_DATA_ID = 4
-DHCPS_DATA_ID = 8
-WLAN_BASIC_DATA_ID = 32
-MBSSID_MAIN_DATA_ID = 33
-SMART_CONNECT_DATA_ID = 54
-WIRELESS_PORTAL_DATA_ID = 114
 
 SYSTEM_MODE_AP = "2"
 WLAN_MODE_11AC_MIXED_5G = "104"
 SEC_TYPE_WPA2_PSK_AES = "2"
 
 ALLOWED_NON_DFS_5G_CHANNELS = {36, 40, 44, 48, 149, 153, 157, 161, 165}
+MAX_FIRMWARE_BYTES = 34_000_000
 
 
 class WapError(RuntimeError):
@@ -79,7 +58,6 @@ class WapAuthError(WapError):
 
 
 def rsa_pkcs1_v15_encrypt(plaintext: str, n_hex: str, e_hex: str) -> str:
-    """Encrypt UTF-8 text with RSA PKCS#1 v1.5 type-2 random padding."""
     clean_n = n_hex.strip()
     n_int = int(clean_n, 16)
     e_int = int(e_hex.strip(), 16)
@@ -90,11 +68,9 @@ def rsa_pkcs1_v15_encrypt(plaintext: str, n_hex: str, e_hex: str) -> str:
     pad_len = key_bytes - len(msg) - 3
     pad = bytearray()
     while len(pad) < pad_len:
-        b = os.urandom(pad_len - len(pad))
-        pad.extend(x for x in b if x != 0)
+        pad.extend(x for x in os.urandom(pad_len - len(pad)) if x != 0)
     block = bytes([0x00, 0x02]) + bytes(pad[:pad_len]) + b"\x00" + msg
-    m_int = int.from_bytes(block, "big")
-    c_int = pow(m_int, e_int, n_int)
+    c_int = pow(int.from_bytes(block, "big"), e_int, n_int)
     hex_len = len(clean_n) if len(clean_n) % 2 == 0 else key_bytes * 2
     return format(c_int, "x").zfill(hex_len)
 
@@ -113,63 +89,33 @@ def pkcs7_unpad(data: bytes, block_size: int = 16) -> bytes:
     return data[:-pad_len]
 
 
-def aes128_cbc_encrypt_b64(plaintext: str, key_ascii: str, iv_ascii: str) -> str:
+def _aes128_cbc_raw(data: bytes, key_ascii: str, iv_ascii: str, *, encrypt: bool) -> bytes:
     key_b = key_ascii.encode("utf-8")
     iv_b = iv_ascii.encode("utf-8")
-    padded = pkcs7_pad(plaintext.encode("utf-8"), 16)
     try:
         from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
-        enc = Cipher(algorithms.AES(key_b), modes.CBC(iv_b)).encryptor()
-        ct = enc.update(padded) + enc.finalize()
+        cipher = Cipher(algorithms.AES(key_b), modes.CBC(iv_b))
+        ctx = cipher.encryptor() if encrypt else cipher.decryptor()
+        return ctx.update(data) + ctx.finalize()
     except ImportError:
+        mode_flag = "-e" if encrypt else "-d"
         proc = subprocess.run(
-            [
-                "openssl",
-                "enc",
-                "-aes-128-cbc",
-                "-e",
-                "-nopad",
-                "-K",
-                key_b.hex(),
-                "-iv",
-                iv_b.hex(),
-            ],
-            input=padded,
+            ["openssl", "enc", "-aes-128-cbc", mode_flag, "-nopad", "-K", key_b.hex(), "-iv", iv_b.hex()],
+            input=data,
             capture_output=True,
             check=True,
         )
-        ct = proc.stdout
+        return proc.stdout
+
+
+def aes128_cbc_encrypt_b64(plaintext: str, key_ascii: str, iv_ascii: str) -> str:
+    ct = _aes128_cbc_raw(pkcs7_pad(plaintext.encode("utf-8"), 16), key_ascii, iv_ascii, encrypt=True)
     return base64.b64encode(ct).decode("ascii")
 
 
 def aes128_cbc_decrypt_b64(cipher_b64: str, key_ascii: str, iv_ascii: str) -> str:
-    key_b = key_ascii.encode("utf-8")
-    iv_b = iv_ascii.encode("utf-8")
-    ct = base64.b64decode(cipher_b64.strip())
-    try:
-        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-
-        dec = Cipher(algorithms.AES(key_b), modes.CBC(iv_b)).decryptor()
-        pt = dec.update(ct) + dec.finalize()
-    except ImportError:
-        proc = subprocess.run(
-            [
-                "openssl",
-                "enc",
-                "-aes-128-cbc",
-                "-d",
-                "-nopad",
-                "-K",
-                key_b.hex(),
-                "-iv",
-                iv_b.hex(),
-            ],
-            input=ct,
-            capture_output=True,
-            check=True,
-        )
-        pt = proc.stdout
+    pt = _aes128_cbc_raw(base64.b64decode(cipher_b64.strip()), key_ascii, iv_ascii, encrypt=False)
     return pkcs7_unpad(pt, 16).decode("utf-8")
 
 
@@ -178,54 +124,15 @@ def tddp_security_encode(
     short_key: str = TDDP_DEFAULT_KEY,
     dictionary: str = TDDP_DEFAULT_DICT,
 ) -> str:
-    """TP-Link MERProxy/TDDP XOR-dictionary encoding ($.su.encrypt)."""
-    out: List[str] = []
     len_p = len(password)
     len_k = len(short_key)
     len_d = len(dictionary)
-    total = max(len_p, len_k)
-    for idx in range(total):
+    out: List[str] = []
+    for idx in range(max(len_p, len_k)):
         cp = 187 if idx >= len_p else ord(password[idx])
         ck = 187 if idx >= len_k else ord(short_key[idx])
         out.append(dictionary[(cp ^ ck) % len_d])
     return "".join(out)
-
-
-class BoundHTTPConnection(http.client.HTTPConnection):
-    """HTTPConnection optionally bound to a specific Linux network interface."""
-
-    def __init__(
-        self,
-        host: str,
-        port: int = 80,
-        timeout: float = 10.0,
-        interface: Optional[str] = None,
-    ) -> None:
-        super().__init__(host=host, port=port, timeout=timeout)
-        self._interface = interface
-
-    def connect(self) -> None:
-        err: Optional[Exception] = None
-        for res in socket.getaddrinfo(self.host, self.port, socket.AF_INET, socket.SOCK_STREAM):
-            af, socktype, proto, _, sa = res
-            sock = None
-            try:
-                sock = socket.socket(af, socktype, proto)
-                sock.settimeout(self.timeout)
-                if self._interface and os.geteuid() == 0:
-                    sock.setsockopt(
-                        socket.SOL_SOCKET,
-                        SO_BINDTODEVICE,
-                        self._interface.encode("utf-8") + b"\x00",
-                    )
-                sock.connect(sa)
-                self.sock = sock
-                return
-            except OSError as exc:
-                err = exc
-                if sock is not None:
-                    sock.close()
-        raise WapError(f"Connection to {self.host}:{self.port} failed: {err}")
 
 
 class HttpTransport:
@@ -284,11 +191,8 @@ class HttpTransport:
 
 
 def parse_version_metadata(hw_ver: str, fw_ver: str, special_id_raw: str = "") -> Dict[str, str]:
-    """Extract hardware major version, region code (EU/US), and 8-digit build date."""
-    hw_major = ""
     m_hw = re.search(r"\bv(\d+)", hw_ver, re.IGNORECASE)
-    if m_hw:
-        hw_major = m_hw.group(1)
+    hw_major = m_hw.group(1) if m_hw else ""
 
     spec = special_id_raw.strip().upper()[:4]
     if not spec:
@@ -296,11 +200,7 @@ def parse_version_metadata(hw_ver: str, fw_ver: str, special_id_raw: str = "") -
         if m_sp:
             spec = m_sp.group(1).upper()
 
-    region = ""
-    if spec == "4555":
-        region = "EU"
-    elif spec == "5553":
-        region = "US"
+    region = "EU" if spec == "4555" else ("US" if spec == "5553" else "")
 
     build_date = ""
     m_b8 = re.search(r"Build\s+(20\d{6})\b", fw_ver, re.IGNORECASE)
@@ -330,9 +230,7 @@ def build_multipart_body(
         out.write(v.encode("utf-8") + b"\r\n")
     out.write(f"--{boundary}\r\n".encode("ascii"))
     out.write(
-        f'Content-Disposition: form-data; name="{file_field}"; filename="{filename}"\r\n'.encode(
-            "utf-8"
-        )
+        f'Content-Disposition: form-data; name="{file_field}"; filename="{filename}"\r\n'.encode("utf-8")
     )
     out.write(b"Content-Type: application/octet-stream\r\n\r\n")
     out.write(file_bytes + b"\r\n")
@@ -347,17 +245,17 @@ class LuciWapBackend:
 
     def __init__(self, http_client: HttpTransport) -> None:
         self.http = http_client
-        self.stok: str = ""
-        self.aes_mode: bool = False
-        self.aes_key: str = ""
-        self.aes_iv: str = ""
-        self.sign_n: str = ""
-        self.sign_e: str = ""
-        self.seq: int = 0
-        self.pwd_n: str = ""
-        self.pwd_e: str = ""
-        self.md5_hash: str = ""
-        self.logged_in: bool = False
+        self.stok = ""
+        self.aes_mode = False
+        self.aes_key = ""
+        self.aes_iv = ""
+        self.sign_n = ""
+        self.sign_e = ""
+        self.seq = 0
+        self.pwd_n = ""
+        self.pwd_e = ""
+        self.md5_hash = ""
+        self.logged_in = False
 
     def _raw_form_post(self, subpath: str, form_body: str, timeout: float = 10.0) -> Dict[str, Any]:
         url = f"/cgi-bin/luci/;stok={self.stok}/{subpath.lstrip('/')}"
@@ -380,18 +278,17 @@ class LuciWapBackend:
             raise WapError(f"Invalid JSON from LuCI {subpath}: {raw[:160]!r}") from exc
 
     def _sign_payload(self, encrypted_len: int, include_aes_key: bool) -> str:
-        if include_aes_key:
-            sig_plain = f"k={self.aes_key}&i={self.aes_iv}&h={self.md5_hash}&s={self.seq + encrypted_len}"
-        else:
-            sig_plain = f"h={self.md5_hash}&s={self.seq + encrypted_len}"
+        sig_plain = (
+            f"k={self.aes_key}&i={self.aes_iv}&h={self.md5_hash}&s={self.seq + encrypted_len}"
+            if include_aes_key
+            else f"h={self.md5_hash}&s={self.seq + encrypted_len}"
+        )
         mod_bytes = (int(self.sign_n, 16).bit_length() + 7) // 8
         chunk_len = max(16, mod_bytes - 11)
-        parts: List[str] = []
-        for idx in range(0, len(sig_plain), chunk_len):
-            parts.append(
-                rsa_pkcs1_v15_encrypt(sig_plain[idx : idx + chunk_len], self.sign_n, self.sign_e)
-            )
-        return "".join(parts)
+        return "".join(
+            rsa_pkcs1_v15_encrypt(sig_plain[idx : idx + chunk_len], self.sign_n, self.sign_e)
+            for idx in range(0, len(sig_plain), chunk_len)
+        )
 
     def _api_call(
         self,
@@ -409,8 +306,7 @@ class LuciWapBackend:
         outer_body = urllib.parse.urlencode([("sign", sign), ("data", enc_data)])
         outer = self._raw_form_post(subpath, outer_body, timeout=timeout)
         if isinstance(outer.get("data"), str) and "success" not in outer:
-            dec = aes128_cbc_decrypt_b64(outer["data"], self.aes_key, self.aes_iv)
-            return json.loads(dec)
+            return json.loads(aes128_cbc_decrypt_b64(outer["data"], self.aes_key, self.aes_iv))
         return outer
 
     def probe(self) -> Optional[Dict[str, Any]]:
@@ -423,11 +319,10 @@ class LuciWapBackend:
         data = res.get("data") or {}
         if not isinstance(data, dict) or "is_default" not in data:
             return None
-        is_def = bool(data.get("is_default"))
         return {
             "reachable": True,
             "protocol": "luci",
-            "state": "uninitialized" if is_def else "initialized",
+            "state": "uninitialized" if bool(data.get("is_default")) else "initialized",
         }
 
     def _negotiate_keys(self, password: str) -> None:
@@ -436,7 +331,6 @@ class LuciWapBackend:
         self.logged_in = False
         self.aes_mode = False
 
-        # Probe whether full AES+RSA request encryption (form=auth) is active
         try:
             auth_res = self._raw_form_post("login?form=auth", "operation=read", timeout=4.0)
         except WapError:
@@ -457,7 +351,6 @@ class LuciWapBackend:
             self.aes_iv = "".join(str(secrets.randbelow(10)) for _ in range(16))
             self.md5_hash = hashlib.md5(("admin" + password).encode("utf-8")).hexdigest()
 
-        # Fetch password RSA public key from form=keys or fallback form=login
         pwd_key: Optional[List[str]] = None
         for form_name in ("keys", "login"):
             try:
@@ -482,11 +375,6 @@ class LuciWapBackend:
         )
         if not res.get("success"):
             raise WapAuthError(f"LuCI initial_login failed: {res}")
-        stok = (res.get("data") or {}).get("stok", "")
-        if stok:
-            self.stok = str(stok)
-            self.logged_in = True
-        # Re-establish clean authenticated session
         self.login(new_password)
 
     def login(self, password: str) -> None:
@@ -584,7 +472,6 @@ class LuciWapBackend:
             if isinstance(res, dict) and res.get("success") is False:
                 raise WapError(f"LuCI factory reset rejected: {res}")
         except WapError as exc:
-            # Connection drop during immediate reboot is normal on some builds
             if "failed:" not in str(exc) and "timed out" not in str(exc).lower():
                 raise
 
@@ -608,7 +495,6 @@ class LuciWapBackend:
         if status >= 400:
             raise WapError(f"Firmware upload failed with HTTP {status}")
         txt = raw.decode("utf-8", errors="replace").strip()
-        # Extract JSON inside <textarea>...</textarea> or raw JSON
         m_ta = re.search(r"<textarea[^>]*>([\s\S]*?)</textarea>", txt, re.IGNORECASE)
         if m_ta:
             txt = m_ta.group(1).strip()
@@ -619,11 +505,8 @@ class LuciWapBackend:
             if not res.get("success"):
                 raise WapError(f"WAP rejected firmware image (nvrammanager check failed): {res}")
 
-        # Trigger checklast -> /sbin/sysupgrade /tmp/firmware.bin
         try:
-            chk = self._api_call(
-                "admin/firmware?form=upgrade", [("operation", "checklast")], timeout=15.0
-            )
+            chk = self._api_call("admin/firmware?form=upgrade", [("operation", "checklast")], timeout=15.0)
             if isinstance(chk, dict) and chk.get("success") is False:
                 err = str(chk.get("errorcode", ""))
                 if err and err != "permission denied":
@@ -634,17 +517,13 @@ class LuciWapBackend:
     def configure(self, cfg: Dict[str, Any]) -> Dict[str, Any]:
         sysmode = self._read_form("admin/system?form=sysmode")
         if str(sysmode.get("mode", "")).lower() != "ap":
-            try:
-                self._write_form("admin/system?form=change_ip", {"mode": "ap"}, timeout=8.0)
-            except WapError:
-                pass
-            try:
-                self._write_form("admin/system?form=sysmode", {"mode": "ap"}, timeout=20.0)
-            except WapError:
-                pass
+            for form_path, tmo in (("admin/system?form=change_ip", 8.0), ("admin/system?form=sysmode", 20.0)):
+                try:
+                    self._write_form(form_path, {"mode": "ap"}, timeout=tmo)
+                except WapError:
+                    pass
             return {"mode_switched": True}
 
-        # 1. Region & Smart Connect capability check
         reg = self._read_form("admin/wireless?form=region")
         cap = reg.get("capability") if isinstance(reg.get("capability"), dict) else {}
         if str(reg.get("support_smart_connect", "")).lower() == "yes":
@@ -655,7 +534,6 @@ class LuciWapBackend:
             except WapError:
                 pass
 
-        # Validate 5 GHz channel availability if capability list is populated
         chan_str = str(cfg["channel"])
         avail_5g = [str(c) for c in (cap.get("channel_5g") or [])]
         if avail_5g and chan_str not in avail_5g:
@@ -665,7 +543,6 @@ class LuciWapBackend:
                 f"(non-DFS available: {non_dfs_avail or avail_5g})"
             )
 
-        # 2. Disable Guest Wi-Fi (2.4 GHz & 5 GHz)
         for gform in ("guest_2g", "guest_5g"):
             try:
                 gd = self._read_form(f"admin/wireless?form={gform}")
@@ -676,7 +553,6 @@ class LuciWapBackend:
             except WapError:
                 pass
 
-        # 3. Disable Captive Portal
         try:
             portal = self._read_form("admin/portal?form=portal")
             if str(portal.get("enable_portal", "")).lower() == "on":
@@ -686,7 +562,6 @@ class LuciWapBackend:
         except WapError:
             pass
 
-        # 4. Disable WPS and Router PIN
         try:
             wps = self._read_form("admin/wireless?form=syspara_wps")
             if str(wps.get("wps", "")).lower() != "off":
@@ -703,7 +578,6 @@ class LuciWapBackend:
         except WapError:
             pass
 
-        # 5. Disable 2.4 GHz radio completely
         w2 = self._read_form("admin/wireless?form=wireless_2g")
         pref2 = "wireless_2g_" if "wireless_2g_enable" in w2 else ""
         w2_out: Dict[str, Any] = {}
@@ -727,7 +601,6 @@ class LuciWapBackend:
         w2_out["disabled_all"] = "on"
         self._write_form("admin/wireless?form=wireless_2g", w2_out, timeout=20.0)
 
-        # 6. Configure 5 GHz radio (WPA2-PSK / AES, non-DFS channel, 40 MHz, High power)
         w5 = self._read_form("admin/wireless?form=wireless_5g")
         pref5 = "wireless_5g_" if "wireless_5g_enable" in w5 else ""
         hwmodes_5g = [str(m) for m in (cap.get("hwmode_5g") or [])]
@@ -753,7 +626,6 @@ class LuciWapBackend:
         }
         self._write_form("admin/wireless?form=wireless_5g", w5_out, timeout=20.0)
 
-        # 7. Configure 5 GHz Advanced / System Parameters (WMM, Short GI, AP Isolation, WDS off)
         sp5 = self._read_form("admin/wireless?form=syspara_5g")
         sp5_out: Dict[str, Any] = {
             "beacon_int": sp5.get("beacon_int", "100"),
@@ -768,7 +640,6 @@ class LuciWapBackend:
         }
         self._write_form("admin/wireless?form=syspara_5g", sp5_out, timeout=15.0)
 
-        # 8. Explicitly disable internal DHCP server (prevents Smart IP rogue DHCP races)
         try:
             dhcps = self._read_form("admin/dhcps?form=setting")
             if str(dhcps.get("enable", "")).lower() != "off":
@@ -789,21 +660,17 @@ class LuciWapBackend:
         if cfg.get("skip_lan"):
             return {"mode_switched": False, "ip_changed": False}
 
-        # 9. Apply Static LAN IPv4 last
         lan = self._read_form("admin/network?form=lan_ipv4")
         cur_ip = str(lan.get("ipaddr", ""))
-        cur_type = str(lan.get("lan_type", ""))
-        cur_mask = str(lan.get("mask_type", ""))
-        cur_gw = str(lan.get("lan_gw", ""))
         want_ip = str(cfg["lan_ip"])
         want_mask = str(cfg["lan_mask"])
         want_gw = str(cfg["lan_gw"])
 
         if (
-            cur_type == "static"
+            str(lan.get("lan_type", "")) == "static"
             and cur_ip == want_ip
-            and cur_mask == want_mask
-            and cur_gw == want_gw
+            and str(lan.get("mask_type", "")) == want_mask
+            and str(lan.get("lan_gw", "")) == want_gw
         ):
             return {"mode_switched": False, "ip_changed": False}
 
@@ -819,7 +686,6 @@ class LuciWapBackend:
         try:
             self._write_form("admin/network?form=lan_ipv4", lan_out, timeout=8.0)
         except WapError:
-            # Expected when the WAP moves its LAN interface off the setup subnet mid-response
             pass
         return {"mode_switched": False, "ip_changed": cur_ip != want_ip}
 
@@ -831,25 +697,21 @@ class TddpWapBackend:
 
     def __init__(self, http_client: HttpTransport) -> None:
         self.http = http_client
-        self.session_id: str = ""
-        self.gdpr: bool = False
-        self.rsa_n: str = ""
-        self.rsa_e: str = ""
-        self.seq: int = 0
-        self.aes_key: str = ""
-        self.aes_iv: str = ""
+        self.session_id = ""
+        self.gdpr = False
+        self.rsa_n = ""
+        self.rsa_e = ""
+        self.seq = 0
+        self.aes_key = ""
+        self.aes_iv = ""
 
-    def _split_code_and_body(self, text: str) -> Tuple[Optional[int], str]:
+    @staticmethod
+    def _split_code_and_body(text: str) -> Tuple[Optional[int], str]:
         m = re.search(r"\r\n|\r|\n", text)
         if not m:
-            if text.isdigit() and len(text) > 0:
-                return int(text), ""
-            return None, text
-        first = text[: m.start()]
-        rest = text[m.end() :]
-        if not first or not first.isdigit():
-            return None, text
-        return int(first), rest
+            return (int(text), "") if (text and text.isdigit()) else (None, text)
+        first, rest = text[: m.start()], text[m.end() :]
+        return (int(first), rest) if (first and first.isdigit()) else (None, text)
 
     def _url(self, code: int, asyn: int, extra_query: str = "", include_id: bool = True) -> str:
         q = f"/?code={code}&asyn={asyn}"
@@ -874,9 +736,10 @@ class TddpWapBackend:
         if encrypt:
             enc_b64 = aes128_cbc_encrypt_b64(data, self.aes_key, self.aes_iv)
             sig_raw = f"k={self.aes_key}&i={self.aes_iv}&s={self.seq + len(enc_b64)}"
-            sig_parts: List[str] = []
-            for idx in range(0, len(sig_raw), 53):
-                sig_parts.append(rsa_pkcs1_v15_encrypt(sig_raw[idx : idx + 53], self.rsa_n, self.rsa_e))
+            sig_parts = [
+                rsa_pkcs1_v15_encrypt(sig_raw[idx : idx + 53], self.rsa_n, self.rsa_e)
+                for idx in range(0, len(sig_raw), 53)
+            ]
             payload = f"sign={''.join(sig_parts)}\r\ndata={enc_b64}"
 
         status, _, raw = self.http.request(
@@ -913,7 +776,6 @@ class TddpWapBackend:
                 continue
             if cur_key is None:
                 continue
-            # Check indexed array element: "<field> <idx> <val>"
             idx_match = re.match(r"^(\d+)[ \t]+(.*)$", val)
             if idx_match and name in ("dns", "mac"):
                 arr = blocks[cur_key].setdefault(name, {})
@@ -937,11 +799,8 @@ class TddpWapBackend:
         return "\r\n".join(lines) + "\r\n"
 
     def _get_auth_challenge(self) -> List[str]:
-        _, _, body = self._tddp_post(
-            HTTP_READ, 1, data="", include_id=False, use_gdpr=False, timeout=4.0
-        )
-        lines = [ln.strip() for ln in body.splitlines() if ln.strip()]
-        return lines
+        _, _, body = self._tddp_post(HTTP_READ, 1, data="", include_id=False, use_gdpr=False, timeout=4.0)
+        return [ln.strip() for ln in body.splitlines() if ln.strip()]
 
     def probe(self) -> Optional[Dict[str, Any]]:
         try:
@@ -957,8 +816,6 @@ class TddpWapBackend:
         if not lines and err_code != 0:
             lines = self._get_auth_challenge()
 
-        # On MERProxy: err_code == 0 without token OR authInfo[0] == "5" (HTTP_CLIENT_INVALID)
-        # means no admin password has been set yet (localPwdRecovery OOBE screen).
         is_uninit = (err_code == 0 and status == 200) or (len(lines) >= 1 and lines[0] == "5")
         if not is_uninit and len(lines) < 3:
             return None
@@ -968,7 +825,6 @@ class TddpWapBackend:
             "protocol": "tddp",
             "state": "uninitialized" if is_uninit else "initialized",
         }
-        # Attempt unauthenticated DEVICE_DATA_ID (0|1,0,0) read (reAuth:false, gdpr:false)
         try:
             _, derr, dbody = self._tddp_post(
                 HTTP_READ, 1, data="0|1,0,0", include_id=False, use_gdpr=False, timeout=3.0
@@ -1002,15 +858,9 @@ class TddpWapBackend:
         return True
 
     def _sync_gdpr_after_login(self) -> None:
-        key_str = f"k={self.aes_key}&i={self.aes_iv}"
-        enc_key = rsa_pkcs1_v15_encrypt(key_str, self.rsa_n, self.rsa_e)
+        enc_key = rsa_pkcs1_v15_encrypt(f"k={self.aes_key}&i={self.aes_iv}", self.rsa_n, self.rsa_e)
         _, err, body = self._tddp_post(
-            HTTP_OP_GDPRCFG,
-            0,
-            data=f"set {enc_key}",
-            include_id=True,
-            use_gdpr=False,
-            timeout=5.0,
+            HTTP_OP_GDPRCFG, 0, data=f"set {enc_key}", include_id=True, use_gdpr=False, timeout=5.0
         )
         if err != 0:
             raise WapError(f"TDDP GDPR session key sync failed ({err}): {body}")
@@ -1019,7 +869,7 @@ class TddpWapBackend:
     def init_password(self, new_password: str) -> None:
         self.session_id = ""
         self.gdpr = False
-        has_gdpr = self._setup_gdpr_before_login()
+        self._setup_gdpr_before_login()
         enc_new = tddp_security_encode(new_password)
         enc_empty = tddp_security_encode("")
         status, err, body = self._tddp_post(
@@ -1033,8 +883,7 @@ class TddpWapBackend:
         )
         if status >= 400 or (err is not None and err != 0):
             raise WapAuthError(f"TDDP initial password setup failed (HTTP {status}, code {err}): {body}")
-        if has_gdpr:
-            self.gdpr = False
+        self.gdpr = False
         self.login(new_password)
 
     def login(self, password: str) -> None:
@@ -1043,7 +892,6 @@ class TddpWapBackend:
         has_gdpr = self._setup_gdpr_before_login()
         challenge = self._get_auth_challenge()
         if len(challenge) < 4:
-            # Check if device is unauthenticated/open session
             _, aerr, abody = self._tddp_post(
                 HTTP_AUTH, 1, data="", include_id=False, use_gdpr=False, timeout=4.0
             )
@@ -1054,8 +902,7 @@ class TddpWapBackend:
                 raise WapError(f"Unexpected TDDP auth challenge: {challenge!r}")
 
         nonce, dic = challenge[2], challenge[3]
-        pwd_enc = tddp_security_encode(password)
-        token = tddp_security_encode(nonce, pwd_enc, dic)
+        token = tddp_security_encode(nonce, tddp_security_encode(password), dic)
         status, err, body = self._tddp_post(
             HTTP_AUTH,
             0,
@@ -1081,23 +928,15 @@ class TddpWapBackend:
     def _write_blocks(
         self, blocks: List[Tuple[str, Dict[str, Any]]], asyn: int = 0, timeout: float = 15.0
     ) -> None:
-        data = self.serialize_blocks(blocks)
-        status, err, body = self._tddp_post(HTTP_WRITE, asyn, data=data, timeout=timeout)
+        status, err, body = self._tddp_post(
+            HTTP_WRITE, asyn, data=self.serialize_blocks(blocks), timeout=timeout
+        )
         if status >= 400 or err != 0:
             raise WapError(f"TDDP write failed (HTTP {status}, code {err}): {body}")
 
     def get_info(self) -> Dict[str, Any]:
         blocks = self._read_blocks(
-            [
-                "0|1,0,0",
-                "1|1,0,0",
-                "4|1,0,0",
-                "8|1,0,0",
-                "32|1,0,0",
-                "32|2,0,0",
-                "33|1,1,0",
-                "33|2,1,0",
-            ]
+            ["0|1,0,0", "1|1,0,0", "4|1,0,0", "8|1,0,0", "32|1,0,0", "32|2,0,0", "33|1,1,0", "33|2,1,0"]
         )
         portal_enable = "off"
         try:
@@ -1169,13 +1008,10 @@ class TddpWapBackend:
             pass
 
     def flash_firmware(self, bin_path: str) -> None:
-        # MERProxy upload checks auth via ?code=7&asyn=1 first, then posts multipart to ?code=3&asyn=0
         self._tddp_post(HTTP_AUTH, 1, data="", use_gdpr=False, timeout=5.0)
         with open(bin_path, "rb") as fp:
             file_bytes = fp.read()
-        ctype, body = build_multipart_body(
-            {}, "filename", os.path.basename(bin_path), file_bytes
-        )
+        ctype, body = build_multipart_body({}, "filename", os.path.basename(bin_path), file_bytes)
         status, _, raw = self.http.request(
             "POST",
             self._url(HTTP_UPLOAD, 0),
@@ -1203,17 +1039,12 @@ class TddpWapBackend:
         if str(sysb.get("mode", "")) != SYSTEM_MODE_AP:
             try:
                 self._tddp_post(
-                    HTTP_CHGMODE,
-                    0,
-                    data="1",
-                    extra_query=f"mode={SYSTEM_MODE_AP}",
-                    timeout=15.0,
+                    HTTP_CHGMODE, 0, data="1", extra_query=f"mode={SYSTEM_MODE_AP}", timeout=15.0
                 )
             except WapError:
                 pass
             return {"mode_switched": True}
 
-        # Mark Quick Setup wizard bit complete for AP mode (bit 2 -> 4 or mode sign 2)
         try:
             cur_wzd = int(str(sysb.get("setWzd", "0")) or "0")
             if (cur_wzd & 4) == 0:
@@ -1221,7 +1052,6 @@ class TddpWapBackend:
         except (ValueError, WapError):
             pass
 
-        # 1. Disable Smart Connect if present
         try:
             sc = self._read_blocks(["54|1,0,0"]).get("54|1,0,0", {})
             if str(sc.get("enable", "0")) == "1":
@@ -1229,7 +1059,6 @@ class TddpWapBackend:
         except WapError:
             pass
 
-        # 2. Disable Guest 2.4G & 5G and Captive Portal
         for guest_layer in ("33|1,2,0", "33|2,2,0"):
             try:
                 gb = self._read_blocks([guest_layer]).get(guest_layer, {})
@@ -1244,7 +1073,6 @@ class TddpWapBackend:
         except WapError:
             pass
 
-        # 3. Disable 2.4 GHz radio + WPS on 2.4 GHz
         self._write_blocks(
             [
                 ("33|1,1,0", {"bEnable": 0, "bEnabled": 0, "bEnRtPIN": 0}),
@@ -1252,27 +1080,23 @@ class TddpWapBackend:
             ]
         )
 
-        # 4. Configure 5 GHz radio + WMM/ShortGI/AP Isolation + WPS disabled
         wb5 = self._read_blocks(["32|2,0,0"]).get("32|2,0,0", {})
         ht_code_map = {"auto": "0", "20": "1", "40": "2", "80": "3"}
         tx_code_map = {"high": "1", "middle": "2", "medium": "2", "low": "3"}
-        ht_code = ht_code_map.get(str(cfg["htmode"]).lower(), "2")
-        tx_code = tx_code_map.get(str(cfg["txpower"]).lower(), "1")
 
         wb5_update: Dict[str, Any] = {
             "bEnabled": 1,
             "uChannel": str(cfg["channel"]),
             "uBgnMode": WLAN_MODE_11AC_MIXED_5G,
-            "uChannelWidth": ht_code,
-            "uPower": tx_code,
+            "uChannelWidth": ht_code_map.get(str(cfg["htmode"]).lower(), "2"),
+            "uPower": tx_code_map.get(str(cfg["txpower"]).lower(), "1"),
             "bWMEEnabled": 1,
             "bShortGI": 1,
             "bIsolationEnabled": 1 if cfg["isolate"] else 0,
         }
-        if wb5.get("uRegionIndex"):
-            wb5_update["uRegionIndex"] = wb5["uRegionIndex"]
-        if wb5.get("currentCountryName"):
-            wb5_update["currentCountryName"] = wb5["currentCountryName"]
+        for key in ("uRegionIndex", "currentCountryName"):
+            if wb5.get(key):
+                wb5_update[key] = wb5[key]
 
         mb5_update: Dict[str, Any] = {
             "bEnable": 1,
@@ -1289,7 +1113,6 @@ class TddpWapBackend:
         }
         self._write_blocks([("32|2,0,0", wb5_update), ("33|2,1,0", mb5_update)], timeout=20.0)
 
-        # 5. Disable internal DHCP server
         try:
             dhcps = self._read_blocks(["8|1,0,0"]).get("8|1,0,0", {})
             if str(dhcps.get("enable", "0")) != "0":
@@ -1300,32 +1123,23 @@ class TddpWapBackend:
         if cfg.get("skip_lan"):
             return {"mode_switched": False, "ip_changed": False}
 
-        # 6. Apply Static LAN IPv4 last
         lan = self._read_blocks(["4|1,0,0"]).get("4|1,0,0", {})
         cur_ip = str(lan.get("ip", ""))
-        cur_mask = str(lan.get("mask", ""))
-        cur_smart = str(lan.get("smartIp", ""))
-        cur_gw = str(lan.get("gateway", ""))
         want_ip = str(cfg["lan_ip"])
         want_mask = str(cfg["lan_mask"])
         want_gw = str(cfg["lan_gw"])
 
-        if cur_smart == "1" and cur_ip == want_ip and cur_mask == want_mask and cur_gw == want_gw:
+        if (
+            str(lan.get("smartIp", "")) == "1"
+            and cur_ip == want_ip
+            and str(lan.get("mask", "")) == want_mask
+            and str(lan.get("gateway", "")) == want_gw
+        ):
             return {"mode_switched": False, "ip_changed": False}
 
         try:
             self._write_blocks(
-                [
-                    (
-                        "4|1,0,0",
-                        {
-                            "ip": want_ip,
-                            "mask": want_mask,
-                            "smartIp": 1,
-                            "gateway": want_gw,
-                        },
-                    )
-                ],
+                [("4|1,0,0", {"ip": want_ip, "mask": want_mask, "smartIp": 1, "gateway": want_gw})],
                 timeout=8.0,
             )
         except WapError:
@@ -1334,24 +1148,47 @@ class TddpWapBackend:
 
 
 def connect_backend(host: str, port: int = 80, interface: Optional[str] = None) -> Tuple[Any, Dict[str, Any]]:
-    """Auto-detect whether the target WA1201 runs LuCI (v1/v2) or TDDP/MERProxy (v3+)."""
     transport = HttpTransport(host=host, port=port, interface=interface)
-
-    luci = LuciWapBackend(transport)
-    p_luci = luci.probe()
-    if p_luci:
-        return luci, p_luci
-
-    tddp = TddpWapBackend(transport)
-    p_tddp = tddp.probe()
-    if p_tddp:
-        return tddp, p_tddp
-
+    for backend_cls in (LuciWapBackend, TddpWapBackend):
+        backend = backend_cls(transport)
+        info = backend.probe()
+        if info:
+            return backend, info
     raise WapError(f"No supported TL-WA1201 HTTP management API detected on {host}:{port}")
 
 
+def verify_wap_info(
+    info: Dict[str, Any],
+    *,
+    expected_ssid: str,
+    expected_channel: int,
+    expected_htmode: str,
+    expected_isolate: bool,
+    expected_ip: str,
+) -> None:
+    expected = (
+        ("mode", "ap"),
+        ("wifi_2g_enable", "off"),
+        ("wifi_5g_enable", "on"),
+        ("ssid_5g", expected_ssid),
+        ("channel_5g", str(expected_channel)),
+        ("htmode_5g", str(expected_htmode)),
+        ("wps_enable", "off"),
+        ("portal_enable", "off"),
+        ("dhcp_enable", "off"),
+        ("isolate_5g", "on" if expected_isolate else "off"),
+        ("lan_ip", expected_ip),
+    )
+    problems = [
+        f"{field}={info.get(field)!r} (expected {want!r})"
+        for field, want in expected
+        if str(info.get(field, "")) != want
+    ]
+    if problems:
+        raise WapError("Post-configuration verification mismatches: " + "; ".join(problems))
+
+
 def extract_firmware_file(input_path: str, out_dir: str) -> str:
-    """Return path to a .bin firmware image, extracting from .zip if needed."""
     if not os.path.isfile(input_path):
         raise WapError(f"Firmware file not found: {input_path}")
     if input_path.lower().endswith(".bin"):
@@ -1359,15 +1196,19 @@ def extract_firmware_file(input_path: str, out_dir: str) -> str:
     if input_path.lower().endswith(".zip"):
         os.makedirs(out_dir, exist_ok=True)
         with zipfile.ZipFile(input_path, "r") as zf:
-            bins = [n for n in zf.namelist() if n.lower().endswith(".bin") and not n.endswith("/")]
-            if not bins:
+            bin_infos = [
+                zi for zi in zf.infolist() if zi.filename.lower().endswith(".bin") and not zi.is_dir()
+            ]
+            if not bin_infos:
                 raise WapError(f"No .bin firmware image found inside {input_path}")
-            chosen = bins[0]
-            dest = os.path.join(out_dir, os.path.basename(chosen))
+            chosen = bin_infos[0]
+            if chosen.file_size > MAX_FIRMWARE_BYTES * 2:
+                raise WapError(f"Archive entry {chosen.filename!r} exceeds maximum firmware size")
+            dest = os.path.join(out_dir, os.path.basename(chosen.filename))
             with zf.open(chosen) as src, open(dest, "wb") as dst:
                 shutil.copyfileobj(src, dst)
             return dest
-    raise WapError(f"Unsupported firmware archive format (expected .bin or .zip): {input_path}")
+    raise WapError(f"Unsupported firmware format (expected .bin or .zip): {input_path}")
 
 
 def discover_and_cache_firmware(
@@ -1377,7 +1218,6 @@ def discover_and_cache_firmware(
     current_build: str,
     cache_dir: str,
 ) -> Dict[str, Any]:
-    """Check official TP-Link support page for newer matching firmware and cache locally."""
     if hw_major not in ("2", "3") or region not in ("EU", "US"):
         return {
             "status": "unsupported",
@@ -1395,13 +1235,13 @@ def discover_and_cache_firmware(
             support_url,
             headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) HallspeakKit/1.0"},
         )
-        html = urllib.request.urlopen(req, timeout=12).read().decode("utf-8", errors="ignore")
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            html = resp.read().decode("utf-8", errors="ignore")
         raw_urls = set(
             re.findall(r'https://static\.tp-link\.com/upload/firmware/[^"\'<>]+\.zip', html, re.I)
         )
         for raw_u in raw_urls:
             base = os.path.basename(raw_u)
-            # Skip irreversible V3 TPOS migration images so V3 stays on verified MERProxy
             if "tpos" in base.lower() or (hw_major == "3" and re.search(r"250815|2026-", base)):
                 continue
             bdate = ""
@@ -1417,7 +1257,6 @@ def discover_and_cache_firmware(
                     if m6:
                         bdate = "20" + m6.group(1)
             if bdate:
-                # Properly percent-encode spaces in TP-Link URLs
                 parts = urllib.parse.urlsplit(raw_u)
                 clean_u = urllib.parse.urlunsplit(
                     (parts.scheme, parts.netloc, urllib.parse.quote(urllib.parse.unquote(parts.path)), "", "")
@@ -1435,7 +1274,8 @@ def discover_and_cache_firmware(
             json.dump({"build_date": best_build, "url": best_url}, fp)
     elif os.path.isfile(meta_path):
         try:
-            cached_meta = json.load(open(meta_path, "r", encoding="utf-8"))
+            with open(meta_path, "r", encoding="utf-8") as fp:
+                cached_meta = json.load(fp)
             best_build = str(cached_meta.get("build_date", ""))
             best_url = str(cached_meta.get("url", ""))
         except Exception:
@@ -1469,7 +1309,8 @@ def discover_and_cache_firmware(
             return {"status": "offline", "reason": f"Firmware download failed: {exc}"}
 
     bin_path = extract_firmware_file(local_zip, cache_dir)
-    sha256 = hashlib.sha256(open(bin_path, "rb").read()).hexdigest()
+    with open(bin_path, "rb") as fp:
+        sha256 = hashlib.sha256(fp.read()).hexdigest()
     return {
         "status": "ready",
         "build_date": best_build,
@@ -1480,10 +1321,9 @@ def discover_and_cache_firmware(
 
 
 def validate_firmware_matches_hardware(bin_path: str, hw_major: str) -> None:
-    """Prevent accidentally uploading a v2 image to a v3 unit or vice versa."""
     bname = os.path.basename(bin_path).lower()
     size = os.path.getsize(bin_path)
-    if size < 500_000 or size > 34_000_000:
+    if size < 500_000 or size > MAX_FIRMWARE_BYTES:
         raise WapError(f"Firmware image size ({size} bytes) is outside valid range")
     m = re.search(r"wa1201[_-]?v(\d+)", bname)
     if m and hw_major and m.group(1) != hw_major:
@@ -1491,205 +1331,3 @@ def validate_firmware_matches_hardware(bin_path: str, hw_major: str) -> None:
             f"Firmware image '{os.path.basename(bin_path)}' targets hardware v{m.group(1)}, "
             f"but connected WAP is hardware v{hw_major}"
         )
-
-
-def require_env_password(var_name: str) -> str:
-    val = os.environ.get(var_name, "")
-    if not val:
-        raise WapError(f"Environment variable {var_name} is required")
-    return val
-
-
-def parse_host_port(raw_host: str, default_port: int) -> Tuple[str, int]:
-    if ":" in raw_host and not raw_host.startswith("["):
-        h, p = raw_host.rsplit(":", 1)
-        return h, int(p)
-    return raw_host, default_port
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser(description="TP-Link TL-WA1201 headless HTTP provisioning tool")
-    sub = parser.add_subparsers(dest="cmd", required=True)
-
-    def add_common(p: argparse.ArgumentParser) -> None:
-        p.add_argument("--host", required=True, help="WAP IPv4 address (or host:port)")
-        p.add_argument("--port", type=int, default=80, help="HTTP port (default: 80)")
-        p.add_argument("--interface", default="", help="Bind HTTP sockets to Ethernet interface")
-
-    p_probe = sub.add_parser("probe", help="Unauthenticated HTTP & factory-default probe")
-    add_common(p_probe)
-
-    p_init = sub.add_parser("init", help="Set initial admin password on factory-fresh WAP")
-    add_common(p_init)
-
-    p_info = sub.add_parser("info", help="Authenticate and print WAP info as JSON")
-    add_common(p_info)
-
-    p_reset = sub.add_parser("reset", help="Authenticate and trigger programmatic factory reset")
-    add_common(p_reset)
-
-    p_extract = sub.add_parser("extract-fw", help="Extract .bin image from .zip or validate .bin")
-    p_extract.add_argument("--input", required=True)
-    p_extract.add_argument("--out-dir", required=True)
-
-    p_fetch = sub.add_parser("fetch-firmware", help="Check/download official firmware into cache")
-    p_fetch.add_argument("--hw-major", required=True)
-    p_fetch.add_argument("--region", required=True)
-    p_fetch.add_argument("--protocol", required=True)
-    p_fetch.add_argument("--current-build", default="")
-    p_fetch.add_argument("--cache-dir", required=True)
-
-    p_flash = sub.add_parser("flash", help="Upload and flash firmware .bin image")
-    add_common(p_flash)
-    p_flash.add_argument("--file", required=True, help="Path to .bin firmware image")
-    p_flash.add_argument("--hw-major", default="", help="Connected WAP hardware major version")
-
-    p_cfg = sub.add_parser("configure", help="Apply Hallspeak AP configuration")
-    add_common(p_cfg)
-    p_cfg.add_argument("--ssid", default="Hallspeak-Audio")
-    p_cfg.add_argument("--channel", type=int, default=36)
-    p_cfg.add_argument("--htmode", default="40")
-    p_cfg.add_argument("--txpower", default="high")
-    p_cfg.add_argument("--isolate", type=int, choices=(0, 1), default=1)
-    p_cfg.add_argument("--lan-ip", default="10.10.10.2")
-    p_cfg.add_argument("--lan-mask", default="255.255.255.0")
-    p_cfg.add_argument("--lan-gw", default="10.10.10.1")
-    p_cfg.add_argument("--skip-lan", action="store_true")
-
-    p_ver = sub.add_parser("verify", help="Verify applied WAP configuration on final IP")
-    add_common(p_ver)
-    p_ver.add_argument("--expected-ssid", default="Hallspeak-Audio")
-    p_ver.add_argument("--expected-channel", type=int, default=36)
-    p_ver.add_argument("--expected-htmode", default="40")
-    p_ver.add_argument("--expected-isolate", type=int, choices=(0, 1), default=1)
-    p_ver.add_argument("--expected-ip", default="10.10.10.2")
-
-    args = parser.parse_args()
-
-    try:
-        if args.cmd == "extract-fw":
-            out_bin = extract_firmware_file(args.input, args.out_dir)
-            print(json.dumps({"bin_path": out_bin}))
-            return 0
-
-        if args.cmd == "fetch-firmware":
-            res = discover_and_cache_firmware(
-                hw_major=args.hw_major,
-                region=args.region,
-                protocol=args.protocol,
-                current_build=args.current_build,
-                cache_dir=args.cache_dir,
-            )
-            print(json.dumps(res))
-            return 0
-
-        host, port = parse_host_port(args.host, args.port)
-        iface = args.interface or None
-
-        if args.cmd == "probe":
-            _, probe_info = connect_backend(host, port=port, interface=iface)
-            print(json.dumps(probe_info))
-            return 0
-
-        backend, probe_info = connect_backend(host, port=port, interface=iface)
-        admin_pass = require_env_password("WAP_ADMIN_PASS")
-
-        if args.cmd == "init":
-            if probe_info.get("state") != "uninitialized":
-                backend.login(admin_pass)
-                print(json.dumps({"status": "already_initialized", "protocol": backend.protocol_name}))
-                return 0
-            backend.init_password(admin_pass)
-            print(json.dumps({"status": "initialized", "protocol": backend.protocol_name}))
-            return 0
-
-        backend.login(admin_pass)
-
-        if args.cmd == "info":
-            print(json.dumps(backend.get_info()))
-            return 0
-
-        if args.cmd == "reset":
-            backend.factory_reset()
-            print(json.dumps({"status": "reset_triggered", "protocol": backend.protocol_name}))
-            return 0
-
-        if args.cmd == "flash":
-            validate_firmware_matches_hardware(args.file, args.hw_major)
-            backend.flash_firmware(args.file)
-            print(json.dumps({"status": "flashing", "protocol": backend.protocol_name}))
-            return 0
-
-        if args.cmd == "configure":
-            if args.channel not in ALLOWED_NON_DFS_5G_CHANNELS:
-                raise WapError(
-                    f"Channel {args.channel} is not an allowed non-DFS 5 GHz channel "
-                    f"(allowed: {sorted(ALLOWED_NON_DFS_5G_CHANNELS)})"
-                )
-            wifi_pass = require_env_password("WAP_WIFI_PASS")
-            if len(wifi_pass) < 8 or len(wifi_pass) > 63:
-                raise WapError("Wi-Fi WPA2 passphrase must be 8 to 63 ASCII characters")
-            res = backend.configure(
-                {
-                    "ssid": args.ssid,
-                    "wifi_password": wifi_pass,
-                    "channel": args.channel,
-                    "htmode": args.htmode,
-                    "txpower": args.txpower,
-                    "isolate": bool(args.isolate),
-                    "lan_ip": args.lan_ip,
-                    "lan_mask": args.lan_mask,
-                    "lan_gw": args.lan_gw,
-                    "skip_lan": args.skip_lan,
-                }
-            )
-            print(json.dumps({"status": "ok", "protocol": backend.protocol_name, **res}))
-            return 0
-
-        if args.cmd == "verify":
-            info = backend.get_info()
-            problems: List[str] = []
-            if info.get("mode") != "ap":
-                problems.append(f"mode={info.get('mode')!r} (expected 'ap')")
-            if info.get("wifi_2g_enable") != "off":
-                problems.append(f"wifi_2g_enable={info.get('wifi_2g_enable')!r} (expected 'off')")
-            if info.get("wifi_5g_enable") != "on":
-                problems.append(f"wifi_5g_enable={info.get('wifi_5g_enable')!r} (expected 'on')")
-            if info.get("ssid_5g") != args.expected_ssid:
-                problems.append(f"ssid_5g={info.get('ssid_5g')!r} (expected {args.expected_ssid!r})")
-            if str(info.get("channel_5g")) != str(args.expected_channel):
-                problems.append(
-                    f"channel_5g={info.get('channel_5g')!r} (expected '{args.expected_channel}')"
-                )
-            if str(info.get("htmode_5g")) != str(args.expected_htmode):
-                problems.append(
-                    f"htmode_5g={info.get('htmode_5g')!r} (expected '{args.expected_htmode}')"
-                )
-            if info.get("wps_enable") != "off":
-                problems.append(f"wps_enable={info.get('wps_enable')!r} (expected 'off')")
-            if info.get("portal_enable") != "off":
-                problems.append(f"portal_enable={info.get('portal_enable')!r} (expected 'off')")
-            if info.get("dhcp_enable") != "off":
-                problems.append(f"dhcp_enable={info.get('dhcp_enable')!r} (expected 'off')")
-            want_iso = "on" if args.expected_isolate else "off"
-            if info.get("isolate_5g") != want_iso:
-                problems.append(f"isolate_5g={info.get('isolate_5g')!r} (expected {want_iso!r})")
-            if info.get("lan_ip") != args.expected_ip:
-                problems.append(f"lan_ip={info.get('lan_ip')!r} (expected {args.expected_ip!r})")
-
-            if problems:
-                raise WapError("Post-configuration verification mismatches: " + "; ".join(problems))
-            print(json.dumps({"status": "verified", "info": info}))
-            return 0
-
-    except WapAuthError as exc:
-        print(f"AUTH_ERROR: {exc}", file=sys.stderr)
-        return 2
-    except WapError as exc:
-        print(f"WAP_ERROR: {exc}", file=sys.stderr)
-        return 1
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

@@ -1,8 +1,9 @@
-"""Unit and integration tests for the Python hardware driver classes and kit core."""
+"""Unit and integration tests for hardware drivers, idempotency, UFW checks, and docs links."""
 
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -16,14 +17,18 @@ from hallspeak_kit.common import (
     read_env_file,
     set_env_kv,
     sync_app_bundle,
+    ufw_rules_match_spec,
+    update_env_file,
     write_if_changed,
 )
+from hallspeak_kit.laptop_host import _render_kit_env
 from hardware.base import (
     CheckItem,
     LaptopDriver,
     RouterDriver,
     SwitchDriver,
     WapDriver,
+    prompt_new_secret,
 )
 from hardware.registry import HardwareRegistry, HardwareSelection
 
@@ -134,23 +139,113 @@ def test_write_if_changed_preserves_inode_and_idempotency(tmp_path: Path) -> Non
     assert target.read_text(encoding="utf-8") == "second\n"
 
 
-def test_env_kv_and_sync_app_bundle(tmp_path: Path) -> None:
+def test_env_kv_and_sync_app_bundle_idempotent(tmp_path: Path) -> None:
     env_file = tmp_path / ".env"
     env_file.write_text("# comment\nPUBLIC_ADDRESS=127.0.0.1\n", encoding="utf-8")
     assert get_env_kv(env_file, "PUBLIC_ADDRESS") == "127.0.0.1"
 
     assert set_env_kv(env_file, "PUBLIC_ADDRESS", "10.10.10.10") is True
-    assert set_env_kv(env_file, "MEDIA_MAX_WORKERS", "1") is True
+    assert set_env_kv(env_file, "PUBLIC_ADDRESS", "10.10.10.10") is False
+    assert update_env_file(env_file, {"MEDIA_MAX_WORKERS": "1", "PUID": "1000"}) is True
+    assert update_env_file(env_file, {"MEDIA_MAX_WORKERS": "1", "PUID": "1000"}) is False
     parsed = read_env_file(env_file)
     assert parsed["PUBLIC_ADDRESS"] == "10.10.10.10"
     assert parsed["MEDIA_MAX_WORKERS"] == "1"
+    assert parsed["PUID"] == "1000"
 
     fake_opt = tmp_path / "opt_hallspeak"
+    (fake_opt / "scripts").mkdir(parents=True)
+    (fake_opt / "scripts" / "obsolete-legacy.sh").write_text("stale", encoding="utf-8")
+    (fake_opt / "desktop").mkdir(parents=True)
+    (fake_opt / "desktop" / "stale.desktop").write_text("stale", encoding="utf-8")
+
     sync_app_bundle(fake_opt, bundle_root())
+    assert not (fake_opt / "scripts" / "obsolete-legacy.sh").exists()
+    assert not (fake_opt / "desktop" / "stale.desktop").exists()
     assert (fake_opt / "hallspeak_kit" / "checks.py").is_file()
     assert (fake_opt / "hardware" / "base.py").is_file()
     assert os.access(fake_opt / "scripts" / "kit.py", os.X_OK)
     assert os.access(fake_opt / "hardware" / "router" / "ar750" / "ops.sh", os.X_OK)
+
+    # Self-sync (running directly from /opt/hallspeak) must succeed without deleting itself
+    sync_app_bundle(fake_opt, fake_opt)
+    assert (fake_opt / "scripts" / "kit.py").is_file()
+
+
+def test_render_kit_env_and_laptop_check_agreement(tmp_path: Path) -> None:
+    from hallspeak_kit.checks import check_laptop_role
+
+    conf_dir = bundle_root() / "scripts" / "config"
+    existing = {"HALLSPEAK_VERSION": "0.17.0", "MEDIA_RTC_PORT_BASE": "44410"}
+    rendered = _render_kit_env(
+        conf_dir,
+        existing,
+        hallspeak_ip="10.10.10.10",
+        max_workers="4",
+        rtc_base="44410",
+        uid=1000,
+        gid=1000,
+    )
+    assert write_if_changed(tmp_path / ".env", rendered) is True
+    assert write_if_changed(tmp_path / ".env", rendered) is False
+    write_if_changed(tmp_path / "Caddyfile", (conf_dir / "Caddyfile.kit").read_text(encoding="utf-8"))
+    write_if_changed(tmp_path / "compose.yaml", (conf_dir / "compose.yaml").read_text(encoding="utf-8"))
+
+    parsed = read_env_file(tmp_path / ".env")
+    assert parsed["HALLSPEAK_VERSION"] == "0.17.0"
+    assert parsed["MEDIA_RTC_PORT_BASE"] == "44410"
+    assert parsed["MEDIA_MAX_WORKERS"] == "4"
+    assert parsed["PUBLIC_ADDRESS"] == "10.10.10.10"
+
+    reg = HardwareRegistry(state_file=tmp_path / "hardware.conf")
+    items = check_laptop_role(reg.get_laptop_driver("x201"), app_dir=tmp_path)
+    cfg_check = next(c for c in items if c.name == "Hallspeak config")
+    assert cfg_check.status == "OK"
+
+
+def test_ufw_rules_match_spec_validation() -> None:
+    good_ufw = """Status: active
+Logging: on (low)
+Default: deny (incoming), allow (outgoing), disabled (routed)
+New profiles: skip
+
+To                         Action      From
+--                         ------      ----
+80/tcp                     ALLOW IN    Anywhere                   # hallspeak-http
+443/tcp                    ALLOW IN    Anywhere                   # hallspeak-https
+44400:44401/tcp            ALLOW IN    Anywhere                   # hallspeak-rtc-tcp
+44400:44401/udp            ALLOW IN    Anywhere                   # hallspeak-rtc-udp
+80/tcp (v6)                ALLOW IN    Anywhere (v6)              # hallspeak-http
+"""
+    assert ufw_rules_match_spec(good_ufw, "44400", "44401", allow_ssh=False) is True
+    assert ufw_rules_match_spec(good_ufw, "44400", "44401", allow_ssh=None) is True
+    assert ufw_rules_match_spec(good_ufw, "44400", "44401", allow_ssh=True) is False
+    assert ufw_rules_match_spec(good_ufw, "44400", "44403", allow_ssh=False) is False
+
+    stray_rule = good_ufw + "Anywhere                   ALLOW IN    192.168.1.0/24\n"
+    assert ufw_rules_match_spec(stray_rule, "44400", "44401", allow_ssh=False) is False
+
+
+def test_non_interactive_secret_prompt_rejects_short_keep(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    assert (
+        prompt_new_secret(
+            "WAP admin password",
+            keep_value="ValidKeep12",
+            allow_keep=True,
+            min_len=8,
+            max_len=32,
+        )
+        == "ValidKeep12"
+    )
+    with pytest.raises(RuntimeError):
+        prompt_new_secret(
+            "WAP admin password",
+            keep_value="short6",
+            allow_keep=True,
+            min_len=8,
+            max_len=32,
+        )
 
 
 def test_role_summarization_and_live_checks(tmp_path: Path) -> None:
@@ -180,6 +275,54 @@ def test_role_summarization_and_live_checks(tmp_path: Path) -> None:
     report, any_fail = format_checks_report(data, use_color=False)
     assert "Laptop" in report and "Router" in report and "WAP" in report and "Switch" in report
     assert any_fail is True
+
+
+def test_no_em_dashes_in_tracked_files() -> None:
+    root = bundle_root()
+    tracked = subprocess.run(
+        ["git", "ls-files"],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    offenders = [
+        rel
+        for rel in tracked
+        if (root / rel).is_file()
+        and "\u2014" in (root / rel).read_text(encoding="utf-8", errors="ignore")
+    ]
+    assert not offenders, f"Tracked files contain U+2014 em dashes: {offenders}"
+
+
+def test_mkdocs_build_has_zero_broken_links(tmp_path: Path) -> None:
+    site_dir = tmp_path / "site"
+    res = subprocess.run(
+        [sys.executable, "-m", "mkdocs", "build", "--strict", "-d", str(site_dir)],
+        cwd=str(bundle_root()),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, f"mkdocs build --strict failed:\n{res.stderr}"
+
+    assert (site_dir / "setup" / "01-laptop.html").is_file()
+    assert (site_dir / "setup" / "02-router.html").is_file()
+    assert (site_dir / "setup" / "03-wap.html").is_file()
+    assert (site_dir / "setup" / "04-switch-and-labels.html").is_file()
+    assert (site_dir / "setup" / "05-bench-test-and-expansion.html").is_file()
+    assert (site_dir / "operation" / "quick-card.html").is_file()
+
+    for html_file in site_dir.rglob("*.html"):
+        if html_file.name == "404.html":
+            continue
+        txt = html_file.read_text(encoding="utf-8")
+        for href in re.findall(r'href="([^"]+)"', txt):
+            if href.startswith(("http://", "https://", "#", "mailto:", "javascript:")):
+                continue
+            clean = href.split("#", 1)[0].split("?", 1)[0]
+            target = html_file if not clean else (html_file.parent / clean).resolve()
+            assert target.is_file(), f"Broken link in {html_file.relative_to(site_dir)}: {href!r} -> {target}"
 
 
 @pytest.mark.parametrize(

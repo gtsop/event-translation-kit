@@ -1,10 +1,8 @@
-"""GL.iNet GL-AR750 ("Creta") OpenWrt router hardware driver."""
+"""GL.iNet GL-AR750 OpenWrt router hardware driver."""
 
 from __future__ import annotations
 
-import getpass
 import hashlib
-import http.client
 import json
 import os
 import re
@@ -12,7 +10,6 @@ import shutil
 import socket
 import struct
 import subprocess
-import sys
 import time
 import urllib.parse
 import urllib.request
@@ -20,43 +17,24 @@ from pathlib import Path
 from typing import Any, ClassVar, Dict, List, Optional, Tuple
 
 from hardware.base import (
+    BoundHTTPConnection,
     CheckItem,
     RouterDriver,
     detect_ethernet_device,
     ensure_kit_ip,
     has_carrier,
+    install_signal_handlers,
     list_ipv4_cidrs,
     ping_host,
+    prompt_existing_secret,
+    prompt_new_secret,
     strip_subnet_ips,
     temporary_subnet,
+    wait_for_ping,
 )
 
-SO_BINDTODEVICE = getattr(socket, "SO_BINDTODEVICE", 25)
 FW_API_URL = "https://firmware-api.gl-inet.com/cloud-api/model/info?model=ar750"
 CACHE_DIR = Path("/var/cache/hallspeak/ar750")
-
-
-class _BoundHTTPConnection(http.client.HTTPConnection):
-    """HTTPConnection optionally bound to a specific network interface."""
-
-    def __init__(self, host: str, port: int = 80, timeout: float = 4.0, interface: str = "") -> None:
-        super().__init__(host, port=port, timeout=timeout)
-        self._interface = interface
-
-    def connect(self) -> None:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.settimeout(self.timeout)
-        if self._interface and os.geteuid() == 0:
-            try:
-                sock.setsockopt(
-                    socket.SOL_SOCKET,
-                    SO_BINDTODEVICE,
-                    self._interface.encode("utf-8") + b"\x00",
-                )
-            except OSError:
-                pass
-        sock.connect((self.host, self.port))
-        self.sock = sock
 
 
 def _http_request(
@@ -69,18 +47,16 @@ def _http_request(
     headers: Optional[Dict[str, str]] = None,
     timeout: float = 4.0,
 ) -> Tuple[int, str]:
-    conn = _BoundHTTPConnection(ip, 80, timeout=timeout, interface=eth_dev)
+    conn = BoundHTTPConnection(ip, 80, timeout=timeout, interface=eth_dev)
     try:
         conn.request(method, path, body=body, headers=headers or {})
         resp = conn.getresponse()
-        data = resp.read().decode("utf-8", errors="replace")
-        return resp.status, data
+        return resp.status, resp.read().decode("utf-8", errors="replace")
     finally:
         conn.close()
 
 
 def _probe_oobe_state(eth_dev: str, ip: str, timeout: float = 2.5) -> str:
-    """Detect whether the GL-AR750 HTTP UI is factory-uninitialized (4.x or 3.x) or initialized."""
     rpc_payload = json.dumps(
         {
             "jsonrpc": "2.0",
@@ -122,7 +98,6 @@ def _probe_oobe_state(eth_dev: str, ip: str, timeout: float = 2.5) -> str:
 
 
 def _probe_dns_ms(ip: str, timeout: float = 0.4) -> Optional[int]:
-    """Send a synthetic DNS A-record query to ``ip:53`` and return response time in ms."""
     query = struct.pack(">HHHHHH", 0x4853, 0x0100, 1, 0, 0, 0)
     for label in (b"probe", b"hallspeak", b"invalid"):
         query += bytes([len(label)]) + label
@@ -134,9 +109,7 @@ def _probe_dns_ms(ip: str, timeout: float = 0.4) -> Optional[int]:
     try:
         sock.sendto(query, (ip, 53))
         data, _ = sock.recvfrom(512)
-        if len(data) >= 4:
-            return int((time.monotonic() - t0) * 1000)
-        return None
+        return int((time.monotonic() - t0) * 1000) if len(data) >= 4 else None
     except OSError:
         return None
     finally:
@@ -158,18 +131,9 @@ def _probe_tcp_open(ip: str, port: int, timeout: float = 0.5) -> bool:
 def _sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as fp:
-        while True:
-            chunk = fp.read(65536)
-            if not chunk:
-                break
+        for chunk in iter(lambda: fp.read(65536), b""):
             digest.update(chunk)
     return digest.hexdigest().lower()
-
-
-def _version_tuple(ver: str) -> Tuple[int, ...]:
-    cleaned = ver.lstrip("vV").strip()
-    nums = [int(p) for p in re.findall(r"\d+", cleaned)]
-    return tuple(nums)
 
 
 def _version_is_older(current: str, candidate: str) -> bool:
@@ -181,17 +145,12 @@ def _version_is_older(current: str, candidate: str) -> bool:
             check=False,
         )
         return proc.returncode == 0
-    return _version_tuple(current) < _version_tuple(candidate)
+    cur_nums = tuple(int(p) for p in re.findall(r"\d+", current.lstrip("vV")))
+    cand_nums = tuple(int(p) for p in re.findall(r"\d+", candidate.lstrip("vV")))
+    return cur_nums < cand_nums
 
 
 class Ar750RouterDriver(RouterDriver):
-    """Hardware driver for the GL.iNet GL-AR750 OpenWrt router.
-
-    HTTP OOBE detection/init, DNS/SSH health probes, SHA-256 firmware caching, and
-    subnet lifecycle are implemented in Python; OpenWrt SSH ControlMaster, sysupgrade,
-    and UCI batch provisioning delegate to the co-located ``ops.sh`` helper.
-    """
-
     driver_id: ClassVar[str] = "ar750"
     driver_name: ClassVar[str] = "GL.iNet GL-AR750"
     factory_ip: ClassVar[str] = "192.168.8.1"
@@ -203,17 +162,17 @@ class Ar750RouterDriver(RouterDriver):
         router_final_ip = os.environ.get("ROUTER_FINAL_IP", "10.10.10.1")
         eth_dev = detect_ethernet_device()
         if not eth_dev:
-            return [CheckItem("FAIL", "Ethernet interface", "No wired Ethernet port detected on laptop", False)]
+            return [CheckItem("FAIL", "Ethernet interface", "No wired Ethernet port detected on laptop")]
 
         results: List[CheckItem] = []
         carrier = has_carrier(eth_dev)
 
         if carrier and ping_host(eth_dev, router_final_ip, count=1, timeout=1):
-            results.append(CheckItem("OK", "Router static IP", f"Reachable at {router_final_ip} on {eth_dev}", False))
+            results.append(CheckItem("OK", "Router static IP", f"Reachable at {router_final_ip} on {eth_dev}"))
 
             oobe = _probe_oobe_state(eth_dev, router_final_ip)
             if oobe == "initialized":
-                results.append(CheckItem("OK", "Admin initialization", f"Initialized on {router_final_ip}", False))
+                results.append(CheckItem("OK", "Admin initialization", f"Initialized on {router_final_ip}"))
             elif oobe.startswith("uninitialized_"):
                 results.append(
                     CheckItem("FAIL", "Admin initialization", f"Uninitialized ({oobe}) at {router_final_ip}", True)
@@ -226,7 +185,6 @@ class Ar750RouterDriver(RouterDriver):
                         "OK",
                         "Offline DNS (dnsmasq)",
                         f"Answered on {router_final_ip}:53 in {dns_ms} ms (no-resolv active)",
-                        False,
                     )
                 )
             else:
@@ -240,7 +198,7 @@ class Ar750RouterDriver(RouterDriver):
                 )
 
             if _probe_tcp_open(router_final_ip, 22):
-                results.append(CheckItem("OK", "SSH management", f"Dropbear listening on {router_final_ip}:22", False))
+                results.append(CheckItem("OK", "SSH management", f"Dropbear listening on {router_final_ip}:22"))
             else:
                 results.append(CheckItem("WARN", "SSH management", f"Port 22 not open on {router_final_ip}", True))
         else:
@@ -257,7 +215,7 @@ class Ar750RouterDriver(RouterDriver):
                     CheckItem(
                         "FAIL",
                         "Router configuration",
-                        f"Factory {self.driver_name} detected at {self.factory_ip} ({factory_oobe}); ready for headless setup -> {router_final_ip}",
+                        f"Factory {self.driver_name} detected at {self.factory_ip} ({factory_oobe}); ready for setup -> {router_final_ip}",
                         True,
                     )
                 )
@@ -267,7 +225,6 @@ class Ar750RouterDriver(RouterDriver):
                         "WARN",
                         "Router reachability",
                         f"Ethernet cable unplugged on {eth_dev} (cannot probe {router_final_ip})",
-                        False,
                     )
                 )
             else:
@@ -276,7 +233,6 @@ class Ar750RouterDriver(RouterDriver):
                         "WARN",
                         "Router reachability",
                         f"No reply at {router_final_ip} or factory {self.factory_ip} on {eth_dev} (plug {self.lan_port_label} into laptop or switch Port 1)",
-                        False,
                     )
                 )
 
@@ -302,34 +258,7 @@ class Ar750RouterDriver(RouterDriver):
         return results
 
     @staticmethod
-    def _prompt_new_password(current_pass: str, new_pass: str, *, allow_keep: bool) -> str:
-        if len(new_pass) >= 8:
-            return new_pass
-        while True:
-            if allow_keep and len(current_pass) >= 8:
-                p1 = getpass.getpass(
-                    "Choose new router admin password after reset (min 8 chars, or Enter to keep current): "
-                )
-                if not p1:
-                    return current_pass
-            else:
-                p1 = getpass.getpass("Choose new router admin password (min 8 characters): ")
-            if len(p1) < 8:
-                print("Password must be at least 8 characters.", file=sys.stderr)
-                continue
-            p2 = getpass.getpass("Confirm new router admin password: ")
-            if p1 != p2:
-                print("Passwords did not match; try again.", file=sys.stderr)
-                continue
-            return p1
-
-    @staticmethod
-    def _prompt_existing_password(host: str, current_pass: str) -> str:
-        if current_pass:
-            return current_pass
-        return getpass.getpass(f"Enter current router admin password for root@{host}: ")
-
-    def _wait_for_oobe_api(self, eth_dev: str, ip: str, attempts: int = 25) -> str:
+    def _wait_for_oobe_api(eth_dev: str, ip: str, attempts: int = 25) -> str:
         for _ in range(attempts):
             state = _probe_oobe_state(eth_dev, ip, timeout=4.0)
             if state != "unknown":
@@ -342,11 +271,17 @@ class Ar750RouterDriver(RouterDriver):
         eth_dev: str,
         ip: str,
         state: str,
-        current_pass: str,
         new_pass: str,
     ) -> Tuple[str, str]:
-        print(f"==> Router at {ip} is factory-fresh ({state}); initializing language (en) and admin password via CLI...")
-        chosen_pass = self._prompt_new_password(current_pass, new_pass, allow_keep=False)
+        print(f"==> Router at {ip} is factory-fresh ({state}); initializing language (en) and admin password...")
+        chosen_pass = prompt_new_secret(
+            "router admin password",
+            preset=new_pass,
+            min_len=8,
+            max_len=128,
+            ascii_only=True,
+            env_hint="ROUTER_PASSWORD",
+        )
 
         if state == "uninitialized_v4":
             payload = json.dumps(
@@ -391,14 +326,9 @@ class Ar750RouterDriver(RouterDriver):
 
             if not ok:
                 print(
-                    f"    HTTP /rpc init returned {resp_text or 'empty'!r}; attempting localhost /rpc init over empty-password SSH..."
+                    f"    HTTP /rpc init returned {resp_text or 'empty'!r}; retrying localhost /rpc over empty-password SSH..."
                 )
-                self.run_bash_helper(
-                    "ops.sh",
-                    ["init-rpc-ssh", ip],
-                    input_bytes=payload,
-                    check=True,
-                )
+                self.run_bash_helper("ops.sh", ["init-rpc-ssh", ip], input_bytes=payload, check=True)
         elif state == "uninitialized_v3":
             try:
                 _http_request(
@@ -448,9 +378,7 @@ class Ar750RouterDriver(RouterDriver):
                 "If locked out, hold the physical Reset button for ~10s while booted, then re-run."
             )
         parts = proc.stdout.strip().splitlines()[-1].split("\t", 1)
-        board = parts[0] if parts else "unknown"
-        ver = parts[1] if len(parts) > 1 else "unknown"
-        return board, ver
+        return (parts[0] if parts else "unknown", parts[1] if len(parts) > 1 else "unknown")
 
     def _wait_for_reboot_and_reinit(
         self,
@@ -460,23 +388,16 @@ class Ar750RouterDriver(RouterDriver):
         new_pass: str,
     ) -> Tuple[str, str]:
         print(f"==> Waiting for {self.driver_name} to boot back up at {ip}...")
-        came_back = False
-        for _ in range(90):
-            if ping_host(eth_dev, ip, count=1, timeout=1):
-                came_back = True
-                break
-            time.sleep(2)
-        if not came_back:
+        if not wait_for_ping(eth_dev, ip, attempts=90, interval=2.0):
             raise RuntimeError(f"Router did not respond at {ip} within 3 minutes.")
 
         post_state = self._wait_for_oobe_api(eth_dev, ip, attempts=25)
         if post_state in ("uninitialized_v4", "uninitialized_v3"):
-            return self._complete_oobe_headless(eth_dev, ip, post_state, current_pass, new_pass)
+            return self._complete_oobe_headless(eth_dev, ip, post_state, new_pass)
         time.sleep(5)
         return current_pass, new_pass
 
     def _resolve_firmware(self, custom_fw: Optional[str]) -> Optional[Tuple[str, Path, str]]:
-        """Return ``(fw_ver, fw_file, fw_sha256)`` if firmware is available locally or downloadable."""
         if custom_fw:
             fw_path = Path(custom_fw)
             if not fw_path.is_file():
@@ -544,6 +465,7 @@ class Ar750RouterDriver(RouterDriver):
         firmware_path: Optional[str] = None,
         target_ip: Optional[str] = None,
     ) -> None:
+        install_signal_handlers()
         router_final_ip = os.environ.get("ROUTER_FINAL_IP", "10.10.10.1")
         hallspeak_ip = os.environ.get("HALLSPEAK_IP", "10.10.10.10")
 
@@ -565,13 +487,10 @@ class Ar750RouterDriver(RouterDriver):
             raise RuntimeError("Could not detect a wired Ethernet interface on this laptop.")
 
         subprocess.run(["ip", "link", "set", eth_dev, "up"], check=True)
-        added_temp_ip = False
 
         def ensure_temp_ip() -> None:
-            nonlocal added_temp_ip
             if not any(c.startswith("192.168.8.") for c in list_ipv4_cidrs(eth_dev)):
                 subprocess.run(["ip", "addr", "replace", self.factory_setup_cidr, "dev", eth_dev], check=True)
-                added_temp_ip = True
 
         try:
             active_ip = target_ip or ""
@@ -600,13 +519,24 @@ class Ar750RouterDriver(RouterDriver):
                 started_uninitialized = True
                 if reset:
                     print("==> Router is already in factory-fresh state; skipping redundant reset.")
-                current_pass, new_pass = self._complete_oobe_headless(
-                    eth_dev, active_ip, oobe_state, current_pass, new_pass
-                )
+                current_pass, new_pass = self._complete_oobe_headless(eth_dev, active_ip, oobe_state, new_pass)
             else:
-                current_pass = self._prompt_existing_password(active_ip, current_pass)
+                current_pass = prompt_existing_secret(
+                    f"Enter current router admin password for root@{active_ip}: ",
+                    current_pass,
+                    "ROUTER_CURRENT_PASSWORD or ROUTER_PASSWORD",
+                )
                 if reset:
-                    new_pass = self._prompt_new_password(current_pass, new_pass, allow_keep=True)
+                    new_pass = prompt_new_secret(
+                        "new router admin password after reset",
+                        preset=new_pass,
+                        keep_value=current_pass,
+                        allow_keep=True,
+                        min_len=8,
+                        max_len=128,
+                        ascii_only=True,
+                        env_hint="ROUTER_PASSWORD",
+                    )
                 elif not new_pass and len(current_pass) >= 8:
                     new_pass = current_pass
 
@@ -628,8 +558,7 @@ class Ar750RouterDriver(RouterDriver):
                 resolved = self._resolve_firmware(firmware_path)
                 if resolved is not None:
                     fw_ver, fw_file, fw_sha256 = resolved
-                    need_flash = fw_ver == "custom" or _version_is_older(current_ver_clean, fw_ver)
-                    if not need_flash:
+                    if fw_ver != "custom" and not _version_is_older(current_ver_clean, fw_ver):
                         print(f"==> Firmware is already up to date ({current_ver}).")
                     else:
                         print(f"==> Upgrading {self.driver_name} firmware: {current_ver} -> {fw_ver}")
@@ -638,26 +567,25 @@ class Ar750RouterDriver(RouterDriver):
                         if reset_pending:
                             clean_flash = True
                             reset_pending = False
-                            print(
-                                "    Note: --reset active; flashing with 'sysupgrade -n' to wipe /overlay and update firmware in one reboot."
-                            )
+                            print("    Note: --reset active; flashing with 'sysupgrade -n' in one reboot.")
                         elif major_cur == "3" and fw_ver.lstrip("vV").startswith("4."):
                             clean_flash = True
-                            new_pass = self._prompt_new_password(current_pass, new_pass, allow_keep=True)
-                            print(
-                                "    Note: 3.x -> 4.x major upgrade uses clean flash (sysupgrade -n); password will be re-initialized automatically."
+                            new_pass = prompt_new_secret(
+                                "router admin password for 4.x upgrade",
+                                preset=new_pass,
+                                keep_value=current_pass,
+                                allow_keep=True,
+                                min_len=8,
+                                max_len=128,
+                                ascii_only=True,
+                                env_hint="ROUTER_PASSWORD",
                             )
+                            print("    Note: 3.x -> 4.x major upgrade uses clean flash (sysupgrade -n).")
 
-                        print(f"==> Streaming verified firmware image ({fw_file.name}) and flashing (takes ~2-3 minutes)...")
+                        print(f"==> Streaming verified firmware image ({fw_file.name}) and flashing (~2-3 minutes)...")
                         self.run_bash_helper(
                             "ops.sh",
-                            [
-                                "flash",
-                                active_ip,
-                                str(fw_file),
-                                fw_sha256,
-                                "1" if clean_flash else "0",
-                            ],
+                            ["flash", active_ip, str(fw_file), fw_sha256, "1" if clean_flash else "0"],
                             env={"AR750_PASSWORD": current_pass},
                             check=True,
                         )
@@ -698,18 +626,10 @@ class Ar750RouterDriver(RouterDriver):
             )
 
             strip_subnet_ips(eth_dev, "192.168.8.")
-            added_temp_ip = False
             ensure_kit_ip(eth_dev, hallspeak_ip)
 
             print(f"==> Waiting for {self.driver_name} to answer at {router_final_ip}...")
-            reachable = False
-            for _ in range(25):
-                if ping_host(eth_dev, router_final_ip, count=1, timeout=1):
-                    reachable = True
-                    break
-                time.sleep(1)
-
-            if not reachable:
+            if not wait_for_ping(eth_dev, router_final_ip, attempts=25, interval=1.0):
                 raise RuntimeError(
                     f"Router did not answer ping at {router_final_ip} within 25s (give it another 15s or power-cycle it)."
                 )
@@ -730,10 +650,5 @@ class Ar750RouterDriver(RouterDriver):
                 f"- LAN IP: {router_final_ip}/24 | DHCP: {expected_prefix}50-250 (2h lease) verified"
             )
         finally:
-            if added_temp_ip:
-                subprocess.run(
-                    ["ip", "addr", "del", self.factory_setup_cidr, "dev", eth_dev],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    check=False,
-                )
+            if os.geteuid() == 0:
+                strip_subnet_ips(eth_dev, "192.168.8.")

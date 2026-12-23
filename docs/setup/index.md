@@ -1,22 +1,13 @@
 # Hardware Setup
 
-## Supported hardware
-
-| Role | Supported model | Driver |
-|------|-----------------|--------|
-| **Laptop** | Lenovo ThinkPad X201 | `hardware/laptop/x201` |
-| **Router** | GL.iNet GL-AR750 | `hardware/router/ar750` |
-| **WAP** | TP-Link TL-WA1201 | `hardware/wap/wa1201` |
-| **Switch** | Netgear GS305v3 | `hardware/switch/gs305v3` |
-
-## Setup order
-
-Run `sudo ./kit.py` inside `scripts/` on the laptop to launch the interactive setup and status dashboard. It prompts for your hardware models on first run, checks the live setup state of the laptop, router, WAP, and switch, and offers to fix or provision anything out of spec automatically. You can also re-run `sudo ./kit.py` (or `sudo ./kit.py --check`) anytime as a compliance check before an event.
+Run `sudo ./kit.py` inside `scripts/` on the laptop to launch the interactive setup and status dashboard. It prompts for your hardware models on first run, checks the live setup state of the laptop, router, WAP, and switch, and offers to fix or provision anything out of spec automatically. Re-run `sudo ./kit.py` (or `sudo ./kit.py --check`) anytime as a compliance check before an event.
 
 Only Step 1 (and optional router/WAP firmware downloads in Steps 2-3) uses internet access on the laptop; everything else runs offline.
 
-1. **[Laptop](01-laptop.md)**: Ubuntu/Xubuntu LTS, hardware profile selection, Hallspeak + Caddy stack, host lockdown
-2. **[Router](02-router.md)**: DHCP (`10.10.10.50–250`) and offline DNS (`10.10.10.1`)
+## Setup order
+
+1. **[Laptop](01-laptop.md)**: Xubuntu 24.04 LTS, hardware profile selection, Hallspeak + Caddy stack, host lockdown
+2. **[Router](02-router.md)**: DHCP (`10.10.10.50-250`) and offline DNS (`10.10.10.1`)
 3. **[WAP](03-wap.md)**: 5 GHz-only wireless access point (`10.10.10.2`)
 4. **[Switch, cables & labels](04-switch-and-labels.md)**: switch ports, Ethernet cables, and power adapters
 5. **[Bench test & expansion](05-bench-test-and-expansion.md)**: admin account setup, live phone test, optional 2nd WAP

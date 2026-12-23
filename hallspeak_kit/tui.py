@@ -6,12 +6,15 @@ import curses
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from hardware.base import install_signal_handlers
 from hardware.registry import HardwareRegistry, HardwareSelection
 
 from .checks import collect_all_checks
-from .common import bundle_root
+from .common import DEFAULT_ROUTER_IP, DEFAULT_WAP_IP, bundle_root
+from .laptop_host import run_harden, run_install
+from .network import run_wifi_debug
 
 C_HEADER = 1
 C_OK = 2
@@ -90,7 +93,7 @@ def check_badge_and_attr(status: str, has_color: bool) -> Tuple[str, int]:
         return "[FAIL]", (curses.color_pair(C_FAIL) | curses.A_BOLD) if has_color else curses.A_BOLD
     if status == "WARN":
         return "[WARN]", (curses.color_pair(C_WARN) | curses.A_BOLD) if has_color else curses.A_UNDERLINE
-    return "[INFO]", (curses.color_pair(C_INFO)) if has_color else curses.A_DIM
+    return "[INFO]", curses.color_pair(C_INFO) if has_color else curses.A_DIM
 
 
 def draw_scanning_screen(stdscr: Any, message: str, has_color: bool) -> None:
@@ -105,7 +108,7 @@ def draw_scanning_screen(stdscr: Any, message: str, has_color: bool) -> None:
     stdscr.refresh()
 
 
-def run_in_terminal(stdscr: Any, title: str, commands: List[List[str]], pause_always: bool = False) -> int:
+def run_in_terminal(stdscr: Any, title: str, action: Callable[[], Optional[int]]) -> int:
     curses.def_prog_mode()
     curses.endwin()
     rc = 0
@@ -116,16 +119,18 @@ def run_in_terminal(stdscr: Any, title: str, commands: List[List[str]], pause_al
         print(f"  {title}")
         print("=" * 76)
         print()
-        for cmd in commands:
-            res = subprocess.run(cmd, check=False)
-            if res.returncode != 0:
-                rc = res.returncode
-                break
+        try:
+            res = action()
+            rc = int(res) if res is not None else 0
+        except SystemExit as exc:
+            rc = exc.code if isinstance(exc.code, int) else (1 if exc.code else 0)
+        except Exception as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            rc = 1
+
         print()
         if rc != 0:
-            print(f"[!] Command exited with status {rc}.")
-            input("Press Enter to return to the dashboard...")
-        elif pause_always:
+            print(f"[!] Exited with status {rc}.")
             input("Press Enter to return to the dashboard...")
         else:
             input("Done. Press Enter to return to the dashboard and re-verify...")
@@ -144,11 +149,10 @@ def run_in_terminal(stdscr: Any, title: str, commands: List[List[str]], pause_al
     return rc
 
 
-def build_fix_commands(role: Dict[str, Any]) -> Tuple[str, List[List[str]]]:
+def build_role_action(registry: HardwareRegistry, role: Dict[str, Any]) -> Tuple[str, Callable[[], Optional[int]]]:
     cat = role["category"]
+    model_id = role["model_id"]
     name = f"{role['label']} ({role['model_name']})"
-    sdir = _scripts_dir()
-    py = sys.executable
 
     if cat == "laptop":
         need_install = any(
@@ -156,33 +160,42 @@ def build_fix_commands(role: Dict[str, Any]) -> Tuple[str, List[List[str]]]:
             for c in role.get("checks", [])
         )
         if need_install:
-            return (
-                f"Provisioning {name}: install.py + harden.py",
-                [
-                    [py, str(sdir / "install.py"), "--yes"],
-                    [py, str(sdir / "harden.py"), "--yes"],
-                ],
-            )
-        return (
-            f"Converging {name}: harden.py",
-            [[py, str(sdir / "harden.py"), "--yes"]],
-        )
+
+            def _laptop_full() -> int:
+                run_install(auto_yes=True)
+                run_harden(auto_yes=True)
+                return 0
+
+            return f"Provisioning {name}: install + harden", _laptop_full
+
+        return f"Converging {name}: harden", lambda: (run_harden(auto_yes=True) or 0)
+
     if cat == "router":
-        return (
-            f"Configuring {name}: configure-router.py",
-            [[py, str(sdir / "configure-router.py"), "--yes"]],
-        )
+
+        def _router_cfg() -> int:
+            drv = registry.get_router_driver(model_id)
+            print(f"==> Using router driver: {model_id} ({drv.driver_name})")
+            drv.configure()
+            return 0
+
+        return f"Configuring {name}", _router_cfg
+
     if cat == "wap":
-        return (
-            f"Configuring {name}: configure-wap.py",
-            [[py, str(sdir / "configure-wap.py"), "--yes"]],
-        )
-    if cat == "switch":
-        return (
-            f"Switch Setup & Labels for {name}",
-            [[py, str(sdir / "configure-switch.py"), "--yes", "--interactive"]],
-        )
-    return (f"Check {name}", [])
+
+        def _wap_cfg() -> int:
+            drv = registry.get_wap_driver(model_id)
+            print(f"==> Using WAP driver: {model_id} ({drv.driver_name})")
+            drv.configure(final_ip=DEFAULT_WAP_IP, router_ip=DEFAULT_ROUTER_IP)
+            return 0
+
+        return f"Configuring {name}", _wap_cfg
+
+    def _switch_cfg() -> int:
+        drv = registry.get_switch_driver(model_id)
+        drv.configure(interactive=True)
+        return 0
+
+    return f"Switch Setup & Labels for {name}", _switch_cfg
 
 
 def confirm_modal(stdscr: Any, prompt: str, default_yes: bool, has_color: bool) -> bool:
@@ -231,11 +244,7 @@ def hardware_selector_modal(
     selections: List[int] = []
     for role in roles:
         drivers = role["supported_drivers"]
-        idx = 0
-        for i, d in enumerate(drivers):
-            if d["id"] == role["model_id"]:
-                idx = i
-                break
+        idx = next((i for i, d in enumerate(drivers) if d["id"] == role["model_id"]), 0)
         selections.append(idx)
 
     cursor = 0
@@ -357,8 +366,7 @@ def render_dashboard(
     safe_addstr(stdscr, sep_y + 1, 2, detail_title, curses.A_BOLD)
 
     list_start_y = sep_y + 2
-    footer_lines = 3
-    list_end_y = max(list_start_y + 1, max_y - footer_lines)
+    list_end_y = max(list_start_y + 1, max_y - 3)
     visible_rows = max(1, list_end_y - list_start_y)
     max_scroll = max(0, len(checks) - visible_rows)
     detail_scroll = max(0, min(detail_scroll, max_scroll))
@@ -369,8 +377,7 @@ def render_dashboard(
         safe_addstr(stdscr, y, 3, c_badge, c_attr)
         name_col = f" {check['name']:<26} "
         safe_addstr(stdscr, y, 3 + len(c_badge), name_col, curses.A_BOLD)
-        detail_x = 3 + len(c_badge) + len(name_col)
-        safe_addstr(stdscr, y, detail_x, check["detail"])
+        safe_addstr(stdscr, y, 3 + len(c_badge) + len(name_col), check["detail"])
 
     if max_scroll > 0:
         scroll_note = f"[{detail_scroll + 1}-{min(len(checks), detail_scroll + visible_rows)}/{len(checks)} PgUp/PgDn]"
@@ -393,9 +400,9 @@ def render_dashboard(
 def toggle_wifi_action(stdscr: Any) -> None:
     proc = subprocess.run(["nmcli", "radio", "wifi"], capture_output=True, text=True, check=False)
     currently_on = proc.stdout.strip() == "enabled"
-    arg = "--off" if currently_on else "on"
-    title = "Locking down Laptop Wi-Fi (--off)" if currently_on else "Enabling Laptop Wi-Fi (on)"
-    run_in_terminal(stdscr, title, [[sys.executable, str(_scripts_dir() / "enable-wifi-debug.py"), arg]])
+    mode = "off" if currently_on else "on"
+    title = "Locking down Laptop Wi-Fi" if currently_on else "Enabling Laptop Wi-Fi"
+    run_in_terminal(stdscr, title, lambda: run_wifi_debug(mode, prog_name="./enable-wifi-debug.py"))
 
 
 def open_admin_action() -> str:
@@ -409,6 +416,7 @@ def open_admin_action() -> str:
 
 
 def main_curses(stdscr: Any) -> int:
+    install_signal_handlers()
     try:
         curses.curs_set(0)
     except curses.error:
@@ -425,15 +433,10 @@ def main_curses(stdscr: Any) -> int:
         draw_scanning_screen(stdscr, "Scanning status for selected hardware profile...", has_color)
         data = collect_all_checks(registry)
 
-    selected_idx = 0
+    selected_idx = next((i for i, r in enumerate(data["roles"]) if r["state"] != "READY"), 0)
     detail_scroll = 0
     status_msg = ""
     prompted_auto_fix = False
-
-    for i, r in enumerate(data["roles"]):
-        if r["state"] != "READY":
-            selected_idx = i
-            break
 
     while True:
         detail_scroll = render_dashboard(stdscr, data, selected_idx, detail_scroll, status_msg, has_color)
@@ -451,11 +454,9 @@ def main_curses(stdscr: Any) -> int:
                     has_color=has_color,
                 ):
                     for role in fixable_roles:
-                        title, cmds = build_fix_commands(role)
-                        if cmds:
-                            rc = run_in_terminal(stdscr, title, cmds)
-                            if rc != 0:
-                                break
+                        title, action = build_role_action(registry, role)
+                        if run_in_terminal(stdscr, title, action) != 0:
+                            break
                     draw_scanning_screen(stdscr, "Re-scanning all hardware checks...", has_color)
                     data = collect_all_checks(registry)
                     continue
@@ -515,19 +516,26 @@ def main_curses(stdscr: Any) -> int:
             if not target_cat:
                 continue
             target_role = next((r for r in data["roles"] if r["category"] == target_cat), None)
-            t_name = target_role["model_name"] if target_role else target_cat.upper()
-            script_name = "configure-router.py" if target_cat == "router" else "configure-wap.py"
+            if target_role is None:
+                continue
+            t_name = target_role["model_name"]
+            t_id = target_role["model_id"]
             if confirm_modal(
                 stdscr,
                 f"Factory-wipe and reconfigure {t_name}?",
                 default_yes=False,
                 has_color=has_color,
             ):
-                run_in_terminal(
-                    stdscr,
-                    f"Factory-resetting & configuring {t_name}",
-                    [[sys.executable, str(_scripts_dir() / script_name), "--yes", "--reset"]],
-                )
+                if target_cat == "router":
+                    reset_fn = lambda: (registry.get_router_driver(t_id).configure(reset=True) or 0)
+                else:
+                    reset_fn = lambda: (
+                        registry.get_wap_driver(t_id).configure(
+                            reset=True, final_ip=DEFAULT_WAP_IP, router_ip=DEFAULT_ROUTER_IP
+                        )
+                        or 0
+                    )
+                run_in_terminal(stdscr, f"Factory-resetting & configuring {t_name}", reset_fn)
                 draw_scanning_screen(stdscr, "Refreshing status...", has_color)
                 data = collect_all_checks(registry)
         elif ch in (ord("a"), ord("A")):
@@ -546,11 +554,9 @@ def main_curses(stdscr: Any) -> int:
                 has_color=has_color,
             ):
                 for role in fixable_roles:
-                    title, cmds = build_fix_commands(role)
-                    if cmds:
-                        rc = run_in_terminal(stdscr, title, cmds)
-                        if rc != 0:
-                            break
+                    title, action = build_role_action(registry, role)
+                    if run_in_terminal(stdscr, title, action) != 0:
+                        break
                 draw_scanning_screen(stdscr, "Re-scanning all hardware checks...", has_color)
                 data = collect_all_checks(registry)
         elif ch in (ord("f"), ord("F"), 10, 13, curses.KEY_ENTER):
@@ -566,11 +572,10 @@ def main_curses(stdscr: Any) -> int:
                     has_color=has_color,
                 ):
                     continue
-            title, cmds = build_fix_commands(role)
-            if cmds:
-                run_in_terminal(stdscr, title, cmds)
-                draw_scanning_screen(stdscr, "Re-scanning status...", has_color)
-                data = collect_all_checks(registry)
+            title, action = build_role_action(registry, role)
+            run_in_terminal(stdscr, title, action)
+            draw_scanning_screen(stdscr, "Re-scanning status...", has_color)
+            data = collect_all_checks(registry)
 
 
 def launch_tui() -> int:

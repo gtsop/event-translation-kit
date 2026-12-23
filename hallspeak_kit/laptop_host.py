@@ -2,53 +2,50 @@
 
 from __future__ import annotations
 
-import http.client
 import os
 import re
 import shutil
-import ssl
 import subprocess
 import sys
-import time
 import urllib.request
 from pathlib import Path
 from typing import Dict, Mapping, Optional
 
-from hardware.base import detect_ethernet_device, strip_non_kit_ips
+from hardware.base import detect_ethernet_device, install_signal_handlers, strip_non_kit_ips
 from hardware.registry import HardwareRegistry
 
 from .common import (
     DEFAULT_APP_DIR,
     DEFAULT_HALLSPEAK_IP,
     DEFAULT_HALLSPEAK_VERSION,
-    DEFAULT_RTC_PORT_END,
     DEFAULT_RTC_PORT_START,
     DesktopUser,
     bundle_root,
     chown_recursive,
     dpkg_installed,
     ensure_apt_packages,
+    ensure_persistent_journal,
     get_env_kv,
     install_desktop_launchers,
     read_env_file,
     resolve_desktop_user,
-    set_env_kv,
     sync_app_bundle,
+    ufw_rules_match_spec,
+    update_env_file,
+    wait_local_https,
     write_if_changed,
 )
 
+SYSTEMD_UNITS = (
+    "hallspeak.service",
+    "hallspeak-address-refresh.service",
+    "hallspeak-address-refresh.path",
+)
 
-def _read_os_release() -> Dict[str, str]:
-    path = Path("/etc/os-release")
-    if not path.is_file():
-        return {}
-    return read_env_file(path)
 
-
-def _install_docker_engine() -> None:
-    has_docker = bool(shutil.which("docker"))
-    has_compose = (
-        has_docker
+def _has_docker_compose() -> bool:
+    return (
+        bool(shutil.which("docker"))
         and subprocess.run(
             ["docker", "compose", "version"],
             stdout=subprocess.DEVNULL,
@@ -57,13 +54,16 @@ def _install_docker_engine() -> None:
         ).returncode
         == 0
     )
-    if has_docker and has_compose:
+
+
+def _install_docker_engine() -> None:
+    if _has_docker_compose():
         return
 
     print("==> Installing Docker Engine + Compose plugin")
     keyrings = Path("/etc/apt/keyrings")
     keyrings.mkdir(parents=True, exist_ok=True, mode=0o755)
-    os_rel = _read_os_release()
+    os_rel = read_env_file(Path("/etc/os-release"))
     distro_id = os_rel.get("ID", "ubuntu")
     id_like = os_rel.get("ID_LIKE", "")
     docker_os = "ubuntu" if (distro_id == "linuxmint" or "ubuntu" in id_like) else distro_id
@@ -134,33 +134,32 @@ def _strip_legacy_hallspeak_lan_host() -> None:
 
 
 def _have_cached_images(ver: str) -> bool:
-    for img in (f"ghcr.io/simon-vajda/hallspeak:{ver}", "caddy:2"):
-        res = subprocess.run(
+    return all(
+        subprocess.run(
             ["docker", "image", "inspect", img],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,
+        ).returncode
+        == 0
+        for img in (f"ghcr.io/simon-vajda/hallspeak:{ver}", "caddy:2")
+    )
+
+
+def _chown_app_bundle(app_dir: Path, user: DesktopUser) -> None:
+    for top_item in (app_dir, app_dir / ".env", app_dir / "Caddyfile", app_dir / "compose.yaml"):
+        if top_item.exists():
+            os.chown(top_item, user.uid, user.gid)
+    for subdir in ("hallspeak_kit", "hardware", "scripts", "desktop", "data"):
+        chown_recursive(app_dir / subdir, user.uid, user.gid)
+
+
+def _sync_systemd_units(conf_dir: Path) -> None:
+    for unit_name in SYSTEMD_UNITS:
+        write_if_changed(
+            Path("/etc/systemd/system") / unit_name,
+            (conf_dir / unit_name).read_text(encoding="utf-8"),
         )
-        if res.returncode != 0:
-            return False
-    return True
-
-
-def _wait_for_local_https_ready(seconds: int = 15) -> bool:
-    ctx = ssl._create_unverified_context()
-    for _ in range(seconds):
-        try:
-            conn = http.client.HTTPSConnection("127.0.0.1", 443, timeout=2.0, context=ctx)
-            conn.request("GET", "/api/version")
-            resp = conn.getresponse()
-            resp.read()
-            conn.close()
-            if 200 <= resp.status < 400:
-                return True
-        except Exception:
-            pass
-        time.sleep(1)
-    return False
 
 
 def run_install(
@@ -170,7 +169,7 @@ def run_install(
     overrides: Optional[Mapping[str, Optional[str]]] = None,
     app_dir: Path = DEFAULT_APP_DIR,
 ) -> None:
-    """Install or repair the base Hallspeak + Caddy + XFCE desktop setup on the kit laptop."""
+    install_signal_handlers()
     registry = HardwareRegistry()
     selection = registry.ensure_selection(
         force_prompt=reselect,
@@ -237,8 +236,8 @@ def run_install(
 
     print("==> Syncing /opt/hallspeak")
     root = bundle_root()
-    conf_dir = root / "scripts" / "config"
     sync_app_bundle(app_dir, root)
+    conf_dir = app_dir / "scripts" / "config"
 
     write_if_changed(app_dir / "compose.yaml", (conf_dir / "compose.yaml").read_text(encoding="utf-8"))
     if static_config != "1" or not (app_dir / "Caddyfile").is_file():
@@ -248,20 +247,19 @@ def run_install(
     if not env_file.is_file():
         shutil.copy2(conf_dir / "env.template", env_file)
 
-    set_env_kv(env_file, "PUID", str(user.uid))
-    set_env_kv(env_file, "PGID", str(user.gid))
-    set_env_kv(env_file, "MEDIA_MAX_WORKERS", str(laptop_driver.media_max_workers))
+    env_updates: Dict[str, str] = {
+        "PUID": str(user.uid),
+        "PGID": str(user.gid),
+        "MEDIA_MAX_WORKERS": str(laptop_driver.media_max_workers),
+    }
     if not get_env_kv(env_file, "PUBLIC_ADDRESS"):
-        set_env_kv(env_file, "PUBLIC_ADDRESS", "127.0.0.1")
+        env_updates["PUBLIC_ADDRESS"] = "127.0.0.1"
+    update_env_file(env_file, env_updates)
 
     laptop_driver.install_hook(user.name, user.uid)
 
     subprocess.run(["usermod", "-aG", "docker", user.name], check=False)
-    for top_item in (app_dir, app_dir / "compose.yaml", app_dir / "Caddyfile", env_file):
-        if top_item.exists():
-            os.chown(top_item, user.uid, user.gid)
-    for subdir in ("hallspeak_kit", "hardware", "scripts", "desktop", "data"):
-        chown_recursive(app_dir / subdir, user.uid, user.gid)
+    _chown_app_bundle(app_dir, user)
 
     print("==> Desktop shortcuts + login autostart")
     install_desktop_launchers(app_dir, user)
@@ -288,16 +286,7 @@ def run_install(
             raise SystemExit(1)
 
     print("==> Installing systemd units")
-    for unit_name in (
-        "hallspeak.service",
-        "hallspeak-address-refresh.service",
-        "hallspeak-address-refresh.path",
-    ):
-        write_if_changed(
-            Path("/etc/systemd/system") / unit_name,
-            (conf_dir / unit_name).read_text(encoding="utf-8"),
-        )
-
+    _sync_systemd_units(conf_dir)
     subprocess.run(["systemctl", "daemon-reload"], check=True)
     subprocess.run(["systemctl", "unmask", "hallspeak.service"], stderr=subprocess.DEVNULL, check=False)
     subprocess.run(["systemctl", "enable", "hallspeak.service"], check=True)
@@ -326,52 +315,22 @@ def run_install(
 
 def _converge_ufw(rtc_start: str, rtc_end: str, allow_ssh: bool) -> None:
     ufw_out = subprocess.run(["ufw", "status", "verbose"], capture_output=True, text=True, check=False).stdout
-    expected_v4_rules = 5 if allow_ssh else 4
-    actual_v4_rules = len(re.findall(r"^\d+(?::\d+)?/(?:tcp|udp)\s+ALLOW IN", ufw_out, re.MULTILINE))
-
-    needs_apply = not (
-        "Status: active" in ufw_out
-        and "Default: deny (incoming), allow (outgoing)" in ufw_out
-        and actual_v4_rules == expected_v4_rules
-        and bool(re.search(r"^80/tcp\s+ALLOW IN.*# hallspeak-http", ufw_out, re.MULTILINE))
-        and bool(re.search(r"^443/tcp\s+ALLOW IN.*# hallspeak-https", ufw_out, re.MULTILINE))
-        and bool(re.search(rf"^{re.escape(rtc_start)}:{re.escape(rtc_end)}/tcp\s+ALLOW IN", ufw_out, re.MULTILINE))
-        and bool(re.search(rf"^{re.escape(rtc_start)}:{re.escape(rtc_end)}/udp\s+ALLOW IN", ufw_out, re.MULTILINE))
-        and (not allow_ssh or bool(re.search(r"^22/tcp\s+ALLOW IN.*# ssh-admin", ufw_out, re.MULTILINE)))
-    )
-
-    if needs_apply:
+    if not ufw_rules_match_spec(ufw_out, rtc_start, rtc_end, allow_ssh=allow_ssh):
         subprocess.run(["ufw", "--force", "reset"], stdout=subprocess.DEVNULL, check=True)
         for bak in Path("/etc/ufw").glob("*.rules.[0-9]*"):
             bak.unlink(missing_ok=True)
         subprocess.run(["ufw", "default", "deny", "incoming"], stdout=subprocess.DEVNULL, check=True)
         subprocess.run(["ufw", "default", "allow", "outgoing"], stdout=subprocess.DEVNULL, check=True)
-        subprocess.run(
-            ["ufw", "allow", "80/tcp", "comment", "hallspeak-http"],
-            stdout=subprocess.DEVNULL,
-            check=True,
-        )
-        subprocess.run(
-            ["ufw", "allow", "443/tcp", "comment", "hallspeak-https"],
-            stdout=subprocess.DEVNULL,
-            check=True,
-        )
-        subprocess.run(
-            ["ufw", "allow", f"{rtc_start}:{rtc_end}/tcp", "comment", "hallspeak-rtc-tcp"],
-            stdout=subprocess.DEVNULL,
-            check=True,
-        )
-        subprocess.run(
-            ["ufw", "allow", f"{rtc_start}:{rtc_end}/udp", "comment", "hallspeak-rtc-udp"],
-            stdout=subprocess.DEVNULL,
-            check=True,
-        )
+        rules = [
+            ("80/tcp", "hallspeak-http"),
+            ("443/tcp", "hallspeak-https"),
+            (f"{rtc_start}:{rtc_end}/tcp", "hallspeak-rtc-tcp"),
+            (f"{rtc_start}:{rtc_end}/udp", "hallspeak-rtc-udp"),
+        ]
         if allow_ssh:
-            subprocess.run(
-                ["ufw", "allow", "22/tcp", "comment", "ssh-admin"],
-                stdout=subprocess.DEVNULL,
-                check=True,
-            )
+            rules.append(("22/tcp", "ssh-admin"))
+        for port_spec, comment in rules:
+            subprocess.run(["ufw", "allow", port_spec, "comment", comment], stdout=subprocess.DEVNULL, check=True)
         subprocess.run(["ufw", "--force", "enable"], stdout=subprocess.DEVNULL, check=True)
 
     subprocess.run(["ufw", "status", "verbose"], check=False)
@@ -459,6 +418,35 @@ def _converge_wired_ethernet(hallspeak_ip: str) -> None:
     strip_non_kit_ips(eth_dev, hallspeak_ip)
 
 
+def _render_kit_env(
+    conf_dir: Path,
+    existing_env: Mapping[str, str],
+    *,
+    hallspeak_ip: str,
+    max_workers: str,
+    rtc_base: str,
+    uid: int,
+    gid: int,
+) -> str:
+    version = (
+        os.environ.get("HALLSPEAK_VERSION")
+        or existing_env.get("HALLSPEAK_VERSION")
+        or DEFAULT_HALLSPEAK_VERSION
+    )
+    rendered = (conf_dir / "env.kit").read_text(encoding="utf-8")
+    replacements = {
+        "HALLSPEAK_VERSION": version,
+        "PUBLIC_ADDRESS": hallspeak_ip,
+        "MEDIA_MAX_WORKERS": max_workers,
+        "MEDIA_RTC_PORT_BASE": rtc_base,
+        "PUID": str(uid),
+        "PGID": str(gid),
+    }
+    for key, val in replacements.items():
+        rendered = re.sub(rf"^{key}=.*$", f"{key}={val}", rendered, flags=re.MULTILINE)
+    return rendered
+
+
 def run_harden(
     *,
     reselect: bool = False,
@@ -466,16 +454,8 @@ def run_harden(
     overrides: Optional[Mapping[str, Optional[str]]] = None,
     app_dir: Path = DEFAULT_APP_DIR,
 ) -> None:
-    """Configure or repair the kit laptop for field operation."""
-    if not shutil.which("docker") or (
-        subprocess.run(
-            ["docker", "compose", "version"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        ).returncode
-        != 0
-    ):
+    install_signal_handlers()
+    if not _has_docker_compose():
         print(
             "Error: Docker Engine / Compose plugin is not installed yet. Run 'sudo ./install.py' first.",
             file=sys.stderr,
@@ -489,14 +469,22 @@ def run_harden(
         overrides=overrides,
     )
     laptop_driver = registry.get_laptop_driver(selection.laptop)
+
+    existing_env = read_env_file(app_dir / ".env")
     max_workers = os.environ.get("MEDIA_MAX_WORKERS") or str(laptop_driver.media_max_workers)
     hallspeak_ip = os.environ.get("HALLSPEAK_IP", DEFAULT_HALLSPEAK_IP)
-    rtc_start = os.environ.get("RTC_PORT_START", DEFAULT_RTC_PORT_START)
-    rtc_end = os.environ.get("RTC_PORT_END", DEFAULT_RTC_PORT_END)
+    rtc_start = (
+        os.environ.get("RTC_PORT_START")
+        or os.environ.get("MEDIA_RTC_PORT_BASE")
+        or existing_env.get("MEDIA_RTC_PORT_BASE")
+        or DEFAULT_RTC_PORT_START
+    )
+    default_end = str(max(int(rtc_start) + 1, int(rtc_start) + max(1, int(max_workers)) - 1))
+    rtc_end = os.environ.get("RTC_PORT_END") or default_end
     allow_ssh = os.environ.get("HALLSPEAK_ALLOW_SSH", "0") == "1"
     disable_wifi = os.environ.get("HALLSPEAK_DISABLE_WIFI", "0") == "1"
 
-    user: Optional[DesktopUser] = resolve_desktop_user()
+    user = resolve_desktop_user()
     uid = user.uid if user else 1000
     gid = user.gid if user else 1000
     app_user = user.name if user else "root"
@@ -506,30 +494,24 @@ def run_harden(
 
     print("==> Syncing /opt/hallspeak files and systemd units")
     root = bundle_root()
-    conf_dir = root / "scripts" / "config"
     sync_app_bundle(app_dir, root)
+    conf_dir = app_dir / "scripts" / "config"
 
     stack_changed = False
     if write_if_changed(app_dir / "compose.yaml", (conf_dir / "compose.yaml").read_text(encoding="utf-8")):
         stack_changed = True
 
-    for unit_name in (
-        "hallspeak.service",
-        "hallspeak-address-refresh.service",
-        "hallspeak-address-refresh.path",
-    ):
-        write_if_changed(
-            Path("/etc/systemd/system") / unit_name,
-            (conf_dir / unit_name).read_text(encoding="utf-8"),
-        )
+    _sync_systemd_units(conf_dir)
 
-    env_template = (conf_dir / "env.kit").read_text(encoding="utf-8")
-    env_rendered = re.sub(r"^PUBLIC_ADDRESS=.*$", f"PUBLIC_ADDRESS={hallspeak_ip}", env_template, flags=re.MULTILINE)
-    env_rendered = re.sub(
-        r"^MEDIA_MAX_WORKERS=.*$", f"MEDIA_MAX_WORKERS={max_workers}", env_rendered, flags=re.MULTILINE
+    env_rendered = _render_kit_env(
+        conf_dir,
+        existing_env,
+        hallspeak_ip=hallspeak_ip,
+        max_workers=max_workers,
+        rtc_base=rtc_start,
+        uid=uid,
+        gid=gid,
     )
-    env_rendered = re.sub(r"^PUID=.*$", f"PUID={uid}", env_rendered, flags=re.MULTILINE)
-    env_rendered = re.sub(r"^PGID=.*$", f"PGID={gid}", env_rendered, flags=re.MULTILINE)
     if write_if_changed(app_dir / ".env", env_rendered):
         stack_changed = True
 
@@ -538,11 +520,7 @@ def run_harden(
         stack_changed = True
 
     if user is not None:
-        for top_item in (app_dir, app_dir / ".env", app_dir / "Caddyfile", app_dir / "compose.yaml"):
-            if top_item.exists():
-                os.chown(top_item, user.uid, user.gid)
-        for subdir in ("hallspeak_kit", "hardware", "scripts", "desktop", "data"):
-            chown_recursive(app_dir / subdir, user.uid, user.gid)
+        _chown_app_bundle(app_dir, user)
         install_desktop_launchers(app_dir, user)
 
     laptop_driver.harden_hook(app_user, uid)
@@ -571,18 +549,7 @@ def run_harden(
         if res.returncode != 0:
             subprocess.run(["systemctl", "restart", "systemd-logind"], check=False)
 
-    Path("/var/log/journal").mkdir(parents=True, exist_ok=True)
-    subprocess.run(
-        ["systemd-tmpfiles", "--create", "--prefix", "/var/log/journal"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
-    if write_if_changed(
-        Path("/etc/systemd/journald.conf.d/99-hallspeak-persist.conf"),
-        "[Journal]\nStorage=persistent\nSystemMaxUse=200M\n",
-    ):
-        subprocess.run(["systemctl", "restart", "systemd-journald"], check=True)
+    ensure_persistent_journal()
 
     print("==> Applying kernel network & IPv6 sysctls")
     sysctl_txt = (
@@ -612,10 +579,8 @@ def run_harden(
     ):
         subprocess.run(["systemctl", "disable", "--now", *unit_group], stderr=subprocess.DEVNULL, check=False)
 
-    if allow_ssh:
-        subprocess.run(["systemctl", "enable", "--now", "ssh.service"], stderr=subprocess.DEVNULL, check=False)
-    else:
-        subprocess.run(["systemctl", "disable", "--now", "ssh.service"], stderr=subprocess.DEVNULL, check=False)
+    ssh_action = "enable" if allow_ssh else "disable"
+    subprocess.run(["systemctl", ssh_action, "--now", "ssh.service"], stderr=subprocess.DEVNULL, check=False)
 
     subprocess.run(["rfkill", "block", "bluetooth"], stderr=subprocess.DEVNULL, check=False)
     if disable_wifi:
@@ -682,7 +647,7 @@ def run_harden(
 
     subprocess.run(["systemctl", "start", "hallspeak.service"], check=True)
 
-    if not _wait_for_local_https_ready(15):
+    if not wait_local_https(15):
         print("Warning: https://127.0.0.1/api/version did not respond within 15s. Container status:", file=sys.stderr)
         subprocess.run(["docker", "ps", "-a"], stderr=sys.stderr, check=False)
         subprocess.run(["docker", "logs", "--tail", "25", "hallspeak"], stderr=sys.stderr, check=False)

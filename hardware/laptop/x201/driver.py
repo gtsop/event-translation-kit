@@ -6,46 +6,90 @@ import datetime as dt
 import re
 import shutil
 import subprocess
+from pathlib import Path
 from typing import ClassVar, List, Tuple
 
-from hardware.base import CheckItem, LaptopDriver
-
-
-def _dpkg_installed(pkg: str) -> bool:
-    proc = subprocess.run(
-        ["dpkg-query", "-W", "-f=${Status}", pkg],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return proc.returncode == 0 and proc.stdout.strip() == "install ok installed"
+from hardware.base import CheckItem, LaptopDriver, dpkg_installed
 
 
 class X201LaptopDriver(LaptopDriver):
-    """Hardware driver for the Lenovo ThinkPad X201 server laptop."""
-
     driver_id: ClassVar[str] = "x201"
     driver_name: ClassVar[str] = "Lenovo ThinkPad X201"
     power_spec: ClassVar[str] = "20V Lenovo barrel"
     media_max_workers: ClassVar[int] = 1
     extra_packages: ClassVar[Tuple[str, ...]] = ("lm-sensors",)
 
-    def install_hook(self, app_user: str, uid: int) -> None:
-        return None
-
     def harden_hook(self, app_user: str, uid: int) -> None:
-        if app_user == "root":
+        bus_sock = Path(f"/run/user/{uid}/bus")
+        if app_user == "root" or not shutil.which("xfconf-query") or not bus_sock.is_socket():
             return
-        self.run_bash_helper("ops.sh", ["harden-xfce", app_user, str(uid)], check=False)
+        prefix = [
+            "sudo",
+            "-u",
+            app_user,
+            "env",
+            f"DBUS_SESSION_BUS_ADDRESS=unix:path={bus_sock}",
+            "xfconf-query",
+        ]
+        settings = (
+            ("xfce4-power-manager", "/xfce4-power-manager/logind-handle-lid-switch", "bool", "true"),
+            ("xfce4-power-manager", "/xfce4-power-manager/lid-action-on-ac", "uint", "0"),
+            ("xfce4-power-manager", "/xfce4-power-manager/lid-action-on-battery", "uint", "0"),
+            ("xfce4-power-manager", "/xfce4-power-manager/lock-screen-suspend-hibernate", "bool", "false"),
+            ("xfce4-screensaver", "/lock/enabled", "bool", "false"),
+        )
+        for channel, prop, vtype, val in settings:
+            subprocess.run(
+                [*prefix, "-c", channel, "-p", prop, "-n", "-t", vtype, "-s", val],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
 
     def collect_diagnostics(self) -> str:
-        proc = self.run_bash_helper("ops.sh", ["diagnostics"], check=False, capture_output=True)
-        return str(proc.stdout or "")
+        sections: List[str] = []
+
+        def add_cmd(header: str, cmd: List[str], *, max_lines: int = 0, tail: bool = False) -> None:
+            sections.append(f"--- {header} ---")
+            proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            out = (proc.stdout or "").rstrip()
+            if not out:
+                sections.append("(no output)")
+                return
+            lines = out.splitlines()
+            if max_lines > 0:
+                lines = lines[-max_lines:] if tail else lines[:max_lines]
+            sections.extend(lines)
+
+        add_cmd("free -h", ["free", "-h"])
+        if shutil.which("sensors"):
+            add_cmd("sensors (ThinkPad X201 thermals)", ["sensors"])
+        else:
+            sections.extend(["--- sensors (ThinkPad X201 thermals) ---", "(lm-sensors not installed)"])
+        add_cmd("block devices", ["lsblk", "-o", "NAME,SIZE,MODEL,ROTA,TYPE,MOUNTPOINT"])
+
+        sections.append("--- SMART ---")
+        if shutil.which("smartctl"):
+            disks = sorted(
+                p for pat in ("sd[a-z]", "nvme[0-9]n[0-9]") for p in Path("/dev").glob(pat) if p.is_block_device()
+            )
+            for disk in disks:
+                sections.append(f"# {disk}")
+                for flag, cap in (("-H", 0), ("-A", 40)):
+                    proc = subprocess.run(["smartctl", flag, str(disk)], capture_output=True, text=True, check=False)
+                    if proc.stdout:
+                        lines = proc.stdout.rstrip().splitlines()
+                        sections.extend(lines[:cap] if cap else lines)
+        else:
+            sections.append("Install with: apt-get install -y smartmontools")
+
+        add_cmd("dmesg -T (last 80 lines)", ["dmesg", "-T"], max_lines=80, tail=True)
+        return "\n".join(sections) + "\n"
 
     def check(self) -> List[CheckItem]:
         results: List[CheckItem] = []
 
-        if _dpkg_installed("lm-sensors"):
+        if dpkg_installed("lm-sensors"):
             max_temp: float | None = None
             if shutil.which("sensors"):
                 proc = subprocess.run(["sensors"], capture_output=True, text=True, check=False)
@@ -62,26 +106,16 @@ class X201LaptopDriver(LaptopDriver):
                             "WARN",
                             "CPU thermals",
                             f"{max_temp:.1f} C (above 80 C; clean heatsink or repaste)",
-                            fixable=False,
                         )
                     )
                 else:
                     results.append(
-                        CheckItem(
-                            "OK",
-                            "CPU thermals",
-                            f"{max_temp:.1f} C (lm-sensors installed)",
-                            fixable=False,
-                        )
+                        CheckItem("OK", "CPU thermals", f"{max_temp:.1f} C (lm-sensors installed)")
                     )
             else:
-                results.append(
-                    CheckItem("OK", "Thermal monitoring", "lm-sensors installed", fixable=False)
-                )
+                results.append(CheckItem("OK", "Thermal monitoring", "lm-sensors installed"))
         else:
-            results.append(
-                CheckItem("FAIL", "Thermal monitoring", "lm-sensors package missing", fixable=True)
-            )
+            results.append(CheckItem("FAIL", "Thermal monitoring", "lm-sensors package missing", fixable=True))
 
         now = dt.datetime.now().astimezone()
         if now.year < 2025:
@@ -90,17 +124,9 @@ class X201LaptopDriver(LaptopDriver):
                     "FAIL",
                     "RTC / CMOS clock",
                     f"System year is {now.year} (check BIOS clock & CR2032 battery)",
-                    fixable=False,
                 )
             )
         else:
-            results.append(
-                CheckItem(
-                    "OK",
-                    "RTC / CMOS clock",
-                    now.strftime("%Y-%m-%d %H:%M %Z"),
-                    fixable=False,
-                )
-            )
+            results.append(CheckItem("OK", "RTC / CMOS clock", now.strftime("%Y-%m-%d %H:%M %Z")))
 
         return results

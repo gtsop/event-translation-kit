@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import http.client
 import os
-import re
 import shutil
-import ssl
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -27,32 +24,12 @@ from .common import (
     DEFAULT_APP_DIR,
     DEFAULT_HALLSPEAK_IP,
     DEFAULT_HALLSPEAK_VERSION,
-    DEFAULT_RTC_PORT_END,
     DEFAULT_RTC_PORT_START,
+    probe_local_http,
     read_env_file,
     resolve_desktop_user,
+    ufw_rules_match_spec,
 )
-
-
-def _probe_local_http(https: bool, path: str, timeout: float = 2.0) -> Tuple[int, Dict[str, str]]:
-    try:
-        if https:
-            ctx = ssl._create_unverified_context()
-            conn: http.client.HTTPConnection = http.client.HTTPSConnection(
-                "127.0.0.1", 443, timeout=timeout, context=ctx
-            )
-        else:
-            conn = http.client.HTTPConnection("127.0.0.1", 80, timeout=timeout)
-        try:
-            conn.request("GET" if path == "/api/version" else "HEAD", path)
-            resp = conn.getresponse()
-            resp.read()
-            headers = {k.lower(): v for k, v in resp.getheaders()}
-            return resp.status, headers
-        finally:
-            conn.close()
-    except Exception:
-        return 0, {}
 
 
 def _systemctl_check(subcmd: str, unit: str) -> str:
@@ -70,61 +47,60 @@ def check_laptop_role(
     *,
     app_dir: Path = DEFAULT_APP_DIR,
 ) -> List[CheckItem]:
-    """Run host appliance checks plus model-specific ``LaptopDriver.check()``."""
-    hallspeak_ip = os.environ.get("HALLSPEAK_IP", DEFAULT_HALLSPEAK_IP)
-    rtc_start = os.environ.get("RTC_PORT_START", DEFAULT_RTC_PORT_START)
-    rtc_end = os.environ.get("RTC_PORT_END", DEFAULT_RTC_PORT_END)
+    env_map = read_env_file(app_dir / ".env")
+    hallspeak_ip = os.environ.get("HALLSPEAK_IP") or env_map.get("PUBLIC_ADDRESS") or DEFAULT_HALLSPEAK_IP
+    if hallspeak_ip == "127.0.0.1":
+        hallspeak_ip = os.environ.get("HALLSPEAK_IP", DEFAULT_HALLSPEAK_IP)
+    rtc_start = (
+        os.environ.get("RTC_PORT_START")
+        or os.environ.get("MEDIA_RTC_PORT_BASE")
+        or env_map.get("MEDIA_RTC_PORT_BASE")
+        or DEFAULT_RTC_PORT_START
+    )
+    workers_str = env_map.get("MEDIA_MAX_WORKERS") or str(laptop_driver.media_max_workers)
+    workers_num = int(workers_str) if workers_str.isdigit() else laptop_driver.media_max_workers
+    default_rtc_end = str(max(int(rtc_start) + 1, int(rtc_start) + max(1, workers_num) - 1))
+    rtc_end = os.environ.get("RTC_PORT_END") or default_rtc_end
+    ver = env_map.get("HALLSPEAK_VERSION") or DEFAULT_HALLSPEAK_VERSION
+
     results: List[CheckItem] = []
 
-    # 1. Docker Engine & Compose
     has_docker = bool(shutil.which("docker"))
-    has_compose = False
-    if has_docker:
-        comp = subprocess.run(
+    has_compose = (
+        has_docker
+        and subprocess.run(
             ["docker", "compose", "version"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,
-        )
-        has_compose = comp.returncode == 0
-
+        ).returncode
+        == 0
+    )
     if has_docker and has_compose:
         if _systemctl_check("is-active", "docker.service") == "active":
-            results.append(CheckItem("OK", "Docker Engine & Compose", "docker.service active", False))
+            results.append(CheckItem("OK", "Docker Engine & Compose", "docker.service active"))
         else:
             results.append(
                 CheckItem("FAIL", "Docker Engine & Compose", "Installed, but docker.service is not active", True)
             )
     else:
-        results.append(
-            CheckItem("FAIL", "Docker Engine & Compose", "Not installed (auto-fix runs install.py)", True)
-        )
+        results.append(CheckItem("FAIL", "Docker Engine & Compose", "Not installed (auto-fix runs install.py)", True))
 
-    # 2. Container images cached
-    env_map = read_env_file(app_dir / ".env")
-    ver = env_map.get("HALLSPEAK_VERSION") or DEFAULT_HALLSPEAK_VERSION
-    images_ok = False
-    if has_docker:
-        img1 = subprocess.run(
-            ["docker", "image", "inspect", f"ghcr.io/simon-vajda/hallspeak:{ver}"],
+    images_ok = has_docker and all(
+        subprocess.run(
+            ["docker", "image", "inspect", img],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,
-        )
-        img2 = subprocess.run(
-            ["docker", "image", "inspect", "caddy:2"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
-        images_ok = img1.returncode == 0 and img2.returncode == 0
-
+        ).returncode
+        == 0
+        for img in (f"ghcr.io/simon-vajda/hallspeak:{ver}", "caddy:2")
+    )
     if images_ok:
-        results.append(CheckItem("OK", "Container images", f"hallspeak:{ver} and caddy:2 cached locally", False))
+        results.append(CheckItem("OK", "Container images", f"hallspeak:{ver} and caddy:2 cached locally"))
     else:
         results.append(CheckItem("FAIL", "Container images", f"hallspeak:{ver} or caddy:2 missing locally", True))
 
-    # 3. Static kit configuration in /opt/hallspeak
     caddyfile = app_dir / "Caddyfile"
     compose_file = app_dir / "compose.yaml"
     if (app_dir / ".env").is_file() and caddyfile.is_file() and compose_file.is_file():
@@ -133,74 +109,47 @@ def check_laptop_role(
             env_map.get("HALLSPEAK_STATIC_CONFIG") == "1"
             and env_map.get("PUBLIC_ADDRESS") == hallspeak_ip
             and env_map.get("HOST") == "127.0.0.1"
+            and env_map.get("MEDIA_RTC_PORT_BASE") == rtc_start
             and f"https://{hallspeak_ip}" in caddy_txt
         ):
             results.append(
-                CheckItem(
-                    "OK",
-                    "Hallspeak config",
-                    f"Pinned to {hallspeak_ip} (loopback backend + Caddy :80/:443)",
-                    False,
-                )
+                CheckItem("OK", "Hallspeak config", f"Pinned to {hallspeak_ip} (loopback backend + Caddy :80/:443)")
             )
         else:
             results.append(
-                CheckItem(
-                    "FAIL",
-                    "Hallspeak config",
-                    f"/opt/hallspeak/.env or Caddyfile not hardened for {hallspeak_ip}",
-                    True,
-                )
+                CheckItem("FAIL", "Hallspeak config", f"/opt/hallspeak/.env or Caddyfile not hardened for {hallspeak_ip}", True)
             )
     else:
         results.append(CheckItem("FAIL", "Hallspeak config", "/opt/hallspeak stack files missing", True))
 
-    # 4. Running containers & HTTP/HTTPS readiness
-    https_code, _ = _probe_local_http(True, "/api/version")
-    http_code, _ = _probe_local_http(False, "/api/version")
+    https_code, _ = probe_local_http("/api/version", https=True)
+    http_code, _ = probe_local_http("/api/version", https=False)
     https_ok = 200 <= https_code < 400
     http_ok = 200 <= http_code < 400
     svc_enabled = _systemctl_check("is-enabled", "hallspeak.service") == "enabled"
 
     if https_ok and http_ok and svc_enabled:
         results.append(
-            CheckItem(
-                "OK",
-                "Hallspeak & Caddy stack",
-                "Running (:443 HTTPS + :80 HTTP responding, boot-enabled)",
-                False,
-            )
+            CheckItem("OK", "Hallspeak & Caddy stack", "Running (:443 HTTPS + :80 HTTP responding, boot-enabled)")
         )
     else:
         results.append(
-            CheckItem(
-                "FAIL",
-                "Hallspeak & Caddy stack",
-                "Stack not responding on :443/:80 or hallspeak.service disabled",
-                True,
-            )
+            CheckItem("FAIL", "Hallspeak & Caddy stack", "Stack not responding on :443/:80 or hallspeak.service disabled", True)
         )
 
-    # 5. First-run Hallspeak admin account check
     if https_ok:
-        _, hdrs = _probe_local_http(True, "/admin")
+        _, hdrs = probe_local_http("/admin", https=True)
         loc = hdrs.get("location", "")
         if "/setup" in loc:
             results.append(
-                CheckItem(
-                    "WARN",
-                    "Hallspeak admin account",
-                    "Not created yet (press [o] to open /admin setup wizard)",
-                    False,
-                )
+                CheckItem("WARN", "Hallspeak admin account", "Not created yet (press [o] to open /admin setup wizard)")
             )
         elif loc:
-            results.append(CheckItem("OK", "Hallspeak admin account", f"Created (redirects to {loc})", False))
+            results.append(CheckItem("OK", "Hallspeak admin account", f"Created (redirects to {loc})"))
 
-    # 6. Wired Ethernet static IP + carrier persistence
     eth_dev = detect_ethernet_device()
     if not eth_dev:
-        results.append(CheckItem("FAIL", "Wired Ethernet", "No Ethernet interface detected", False))
+        results.append(CheckItem("FAIL", "Wired Ethernet", "No Ethernet interface detected"))
     else:
         cidrs = list_ipv4_cidrs(eth_dev)
         want_cidr = f"{hallspeak_ip}/24"
@@ -210,12 +159,7 @@ def check_laptop_role(
 
         if has_kit_ip and not extra_ips and carrier_conf:
             results.append(
-                CheckItem(
-                    "OK",
-                    "Wired Ethernet",
-                    f"{eth_dev} pinned to {hallspeak_ip}/24 (ignore-carrier enabled)",
-                    False,
-                )
+                CheckItem("OK", "Wired Ethernet", f"{eth_dev} pinned to {hallspeak_ip}/24 (ignore-carrier enabled)")
             )
         elif has_kit_ip and extra_ips:
             results.append(
@@ -228,33 +172,21 @@ def check_laptop_role(
             )
         else:
             results.append(
-                CheckItem(
-                    "FAIL",
-                    "Wired Ethernet",
-                    f"{eth_dev} not pinned to {hallspeak_ip}/24 with carrier persistence",
-                    True,
-                )
+                CheckItem("FAIL", "Wired Ethernet", f"{eth_dev} not pinned to {hallspeak_ip}/24 with carrier persistence", True)
             )
 
-    # 7. UFW firewall
     has_ufw = bool(shutil.which("ufw"))
     if os.geteuid() == 0 and has_ufw:
         ufw_out = subprocess.run(["ufw", "status", "verbose"], capture_output=True, text=True, check=False).stdout
-        rules_ok = (
-            "Status: active" in ufw_out
-            and "Default: deny (incoming), allow (outgoing)" in ufw_out
-            and bool(re.search(r"^80/tcp\s+ALLOW IN", ufw_out, re.MULTILINE))
-            and bool(re.search(r"^443/tcp\s+ALLOW IN", ufw_out, re.MULTILINE))
-            and bool(re.search(rf"^{re.escape(rtc_start)}:{re.escape(rtc_end)}/tcp\s+ALLOW IN", ufw_out, re.MULTILINE))
-            and bool(re.search(rf"^{re.escape(rtc_start)}:{re.escape(rtc_end)}/udp\s+ALLOW IN", ufw_out, re.MULTILINE))
-        )
-        if rules_ok:
+        allow_ssh_env: Optional[bool] = None
+        if "HALLSPEAK_ALLOW_SSH" in os.environ:
+            allow_ssh_env = os.environ["HALLSPEAK_ALLOW_SSH"] == "1"
+        if ufw_rules_match_spec(ufw_out, rtc_start, rtc_end, allow_ssh=allow_ssh_env):
             results.append(
                 CheckItem(
                     "OK",
                     "UFW firewall",
                     f"Active (80, 443, {rtc_start}-{rtc_end} tcp/udp allowed; incoming denied)",
-                    False,
                 )
             )
         else:
@@ -262,50 +194,33 @@ def check_laptop_role(
     elif not has_ufw:
         results.append(CheckItem("FAIL", "UFW firewall", "ufw package not installed", True))
     else:
-        results.append(CheckItem("INFO", "UFW firewall", "Run as root (sudo) to verify firewall rules", False))
+        results.append(CheckItem("INFO", "UFW firewall", "Run as root (sudo) to verify firewall rules"))
 
-    # 8. Suspend mask & persistent journald
     sleep_masked = _systemctl_check("is-enabled", "sleep.target") == "masked"
     nosleep_conf = Path("/etc/systemd/logind.conf.d/99-hallspeak-nosleep.conf").is_file()
     persist_conf = Path("/etc/systemd/journald.conf.d/99-hallspeak-persist.conf").is_file()
     if sleep_masked and nosleep_conf and persist_conf:
-        results.append(
-            CheckItem("OK", "Power & journal persistence", "Lid/idle sleep disabled; journald capped at 200M", False)
-        )
+        results.append(CheckItem("OK", "Power & journal persistence", "Lid/idle sleep disabled; journald capped at 200M"))
     else:
         results.append(
-            CheckItem(
-                "FAIL",
-                "Power & journal persistence",
-                "Sleep mask, logind nosleep, or journald cap missing",
-                True,
-            )
+            CheckItem("FAIL", "Power & journal persistence", "Sleep mask, logind nosleep, or journald cap missing", True)
         )
 
-    # 9. Desktop shortcuts
     desktop_user = resolve_desktop_user()
     if desktop_user is not None:
         admin_dt = desktop_user.home / "Desktop" / "hallspeak-admin.desktop"
         qr_dt = desktop_user.home / "Desktop" / "hallspeak-guest-qr.desktop"
         if os.access(admin_dt, os.X_OK) and os.access(qr_dt, os.X_OK):
-            results.append(
-                CheckItem("OK", "Desktop launchers", "Hallspeak Admin and Guest QR Code installed", False)
-            )
+            results.append(CheckItem("OK", "Desktop launchers", "Hallspeak Admin and Guest QR Code installed"))
         else:
             results.append(
-                CheckItem(
-                    "FAIL",
-                    "Desktop launchers",
-                    f"Missing desktop shortcuts in {desktop_user.home}/Desktop",
-                    True,
-                )
+                CheckItem("FAIL", "Desktop launchers", f"Missing desktop shortcuts in {desktop_user.home}/Desktop", True)
             )
 
-    # 10. Bluetooth & Wi-Fi state
     if _systemctl_check("is-active", "bluetooth.service") == "active":
         results.append(CheckItem("FAIL", "Bluetooth radio", "bluetooth.service is still active", True))
     else:
-        results.append(CheckItem("OK", "Bluetooth radio", "Disabled", False))
+        results.append(CheckItem("OK", "Bluetooth radio", "Disabled"))
 
     wifi_radio = "unknown"
     if shutil.which("nmcli"):
@@ -314,15 +229,10 @@ def check_laptop_role(
             or "unknown"
         )
     if wifi_radio == "disabled":
-        results.append(
-            CheckItem("OK", "Laptop Wi-Fi", "DISABLED (locked down for event; press [w] to enable)", False)
-        )
+        results.append(CheckItem("OK", "Laptop Wi-Fi", "DISABLED (locked down for event; press [w] to enable)"))
     else:
-        results.append(
-            CheckItem("INFO", "Laptop Wi-Fi", "ENABLED (setup/debug mode; press [w] to lock down for event)", False)
-        )
+        results.append(CheckItem("INFO", "Laptop Wi-Fi", "ENABLED (setup/debug mode; press [w] to lock down for event)"))
 
-    # 11. Model-specific laptop driver checks
     results.extend(laptop_driver.check())
     return results
 
@@ -379,7 +289,6 @@ def collect_all_checks(
     *,
     app_dir: Path = DEFAULT_APP_DIR,
 ) -> Dict[str, Any]:
-    """Run all four role checks and return structured status metadata."""
     reg = registry or HardwareRegistry()
     has_profile = reg.has_saved_profile()
     sel = reg.load_saved_or_default_selection()
@@ -389,8 +298,8 @@ def collect_all_checks(
     wap_drv = reg.get_wap_driver(sel.wap)
     switch_drv = reg.get_switch_driver(sel.switch)
 
-    # Run host + switch checks first so router/WAP temporary factory-subnet probes
-    # never overlap with check_laptop_role's Ethernet IP check.
+    # Host and switch checks run before router/WAP factory-subnet probes so
+    # temporary setup IPs never overlap with check_laptop_role's Ethernet check.
     with ThreadPoolExecutor(max_workers=2) as pool:
         fut_laptop = pool.submit(check_laptop_role, laptop_drv, app_dir=app_dir)
         fut_switch = pool.submit(switch_drv.check)
@@ -410,30 +319,23 @@ def collect_all_checks(
         "switch": switch_items,
     }
 
-    roles: List[Dict[str, Any]] = []
-    for cat in CATEGORIES:
-        mid = sel.get(cat)
-        mname = reg.driver_display_name(cat, mid)
-        roles.append(
-            _summarize_role(
-                cat,
-                mid,
-                mname,
-                items_by_cat[cat],
-                reg.list_drivers(cat),
-            )
-        )
-
     return {
         "has_profile": has_profile,
         "is_root": os.geteuid() == 0,
-        "roles": roles,
+        "roles": [
+            _summarize_role(
+                cat,
+                sel.get(cat),
+                reg.driver_display_name(cat, sel.get(cat)),
+                items_by_cat[cat],
+                reg.list_drivers(cat),
+            )
+            for cat in CATEGORIES
+        ],
     }
 
 
 def format_checks_report(data: Dict[str, Any], *, use_color: bool = False) -> Tuple[str, bool]:
-    """Format ``collect_all_checks`` output as a human-readable report."""
-
     def paint(code: str, text: str) -> str:
         return f"\033[{code}m{text}\033[0m" if use_color else text
 

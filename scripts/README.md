@@ -10,7 +10,7 @@ Each device role defines an abstract Python base class discovered automatically 
 
 | Category | Base class | Concrete driver | Path |
 |----------|------------|-----------------|------|
-| `laptop` | `LaptopDriver` | `X201LaptopDriver` (Lenovo ThinkPad X201) | `../hardware/laptop/x201/driver.py` (+ `ops.sh`) |
+| `laptop` | `LaptopDriver` | `X201LaptopDriver` (Lenovo ThinkPad X201) | `../hardware/laptop/x201/driver.py` |
 | `router` | `RouterDriver` | `Ar750RouterDriver` (GL.iNet GL-AR750) | `../hardware/router/ar750/driver.py` (+ `ops.sh`) |
 | `wap` | `WapDriver` | `Wa1201WapDriver` (TP-Link TL-WA1201) | `../hardware/wap/wa1201/driver.py` (+ `wa1201_api.py`) |
 | `switch` | `SwitchDriver` | `Gs305v3SwitchDriver` (Netgear GS305v3) | `../hardware/switch/gs305v3/driver.py` |

@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import datetime as dt
-import http.client
+import ipaddress
 import os
 import platform
 import pwd
 import re
 import shutil
 import socket
-import ssl
 import subprocess
 import sys
 import tempfile
@@ -18,38 +17,32 @@ import time
 from pathlib import Path
 from typing import List, Optional
 
+from hardware.base import install_signal_handlers
 from hardware.registry import HardwareRegistry
 
 from .common import (
     DEFAULT_APP_DIR,
     DEFAULT_HALLSPEAK_IP,
     chown_recursive,
+    ensure_persistent_journal,
     get_env_kv,
     resolve_desktop_user,
+    wait_local_https,
     write_if_changed,
 )
 from .network import update_public_address_env
 
 
-def _wait_https_api(seconds: int = 15) -> bool:
-    ctx = ssl._create_unverified_context()
-    for _ in range(seconds):
-        try:
-            conn = http.client.HTTPSConnection("127.0.0.1", 443, timeout=1.5, context=ctx)
-            conn.request("GET", "/api/version")
-            resp = conn.getresponse()
-            resp.read()
-            conn.close()
-            if 200 <= resp.status < 400:
-                return True
-        except Exception:
-            pass
-        time.sleep(1)
-    return False
+def _is_valid_ipv4(text: str) -> bool:
+    try:
+        ipaddress.IPv4Address(text)
+        return True
+    except ValueError:
+        return False
 
 
 def run_start_hallspeak(app_dir: Optional[Path] = None) -> int:
-    """Boot entrypoint invoked by ``hallspeak.service`` to converge & launch Docker Compose."""
+    install_signal_handlers()
     target_dir = app_dir or Path(os.environ.get("HALLSPEAK_APP_DIR", str(DEFAULT_APP_DIR)))
     env_file = target_dir / ".env"
     (target_dir / "data").mkdir(parents=True, exist_ok=True)
@@ -68,8 +61,8 @@ def run_start_hallspeak(app_dir: Optional[Path] = None) -> int:
             time.sleep(2)
 
         pub_ip = get_env_kv(env_file, "PUBLIC_ADDRESS")
-        if not re.match(r"^\d+\.\d+\.\d+\.\d+$", pub_ip):
-            print("start-hallspeak: PUBLIC_ADDRESS still unset; refusing to start", file=sys.stderr)
+        if not _is_valid_ipv4(pub_ip):
+            print("start-hallspeak: PUBLIC_ADDRESS invalid or unset; refusing to start", file=sys.stderr)
             return 1
 
         caddy_body = (
@@ -86,13 +79,12 @@ def run_start_hallspeak(app_dir: Optional[Path] = None) -> int:
             "}\n"
         )
         caddy_changed = write_if_changed(target_dir / "Caddyfile", caddy_body)
-    else:
-        if not get_env_kv(env_file, "PUBLIC_ADDRESS"):
-            print(
-                f"start-hallspeak: HALLSPEAK_STATIC_CONFIG=1 set, but PUBLIC_ADDRESS is empty in {env_file}",
-                file=sys.stderr,
-            )
-            return 1
+    elif not _is_valid_ipv4(get_env_kv(env_file, "PUBLIC_ADDRESS")):
+        print(
+            f"start-hallspeak: HALLSPEAK_STATIC_CONFIG=1 set, but PUBLIC_ADDRESS is invalid in {env_file}",
+            file=sys.stderr,
+        )
+        return 1
 
     project_name = "hallspeak"
     for cname in ("hallspeak", "hallspeak-caddy"):
@@ -105,7 +97,12 @@ def run_start_hallspeak(app_dir: Optional[Path] = None) -> int:
         proj = proc.stdout.strip()
         if proc.returncode == 0 and proj and proj != project_name:
             print(f"start-hallspeak: removing conflicting container {cname} from project {proj!r}")
-            subprocess.run(["docker", "rm", "-f", cname], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            subprocess.run(
+                ["docker", "rm", "-f", cname],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
 
     cmd = [
         "docker",
@@ -129,7 +126,7 @@ def run_start_hallspeak(app_dir: Optional[Path] = None) -> int:
 
 
 def run_wipe_event_data(app_dir: Optional[Path] = None) -> int:
-    """Wipe ``/opt/hallspeak/data`` (SQLite DB + admin credentials) while keeping Docker images."""
+    install_signal_handlers()
     target_dir = app_dir or Path(os.environ.get("HALLSPEAK_APP_DIR", str(DEFAULT_APP_DIR)))
     data_dir = target_dir / "data"
     env_file = target_dir / ".env"
@@ -169,7 +166,7 @@ def run_wipe_event_data(app_dir: Optional[Path] = None) -> int:
 
     print("Starting Hallspeak (setup wizard open again)...")
     subprocess.run(["systemctl", "restart", "hallspeak.service"], check=True)
-    _wait_https_api(15)
+    wait_local_https(15)
     print(f"Done. Open https://{ip_addr}/admin to create the admin account.")
     return 0
 
@@ -202,7 +199,6 @@ def _drop_sudo_for_desktop_script(script_path: str, args: List[str], hint_name: 
 
 
 def run_open_admin(script_path: str, args: List[str], *, wait: bool = False) -> int:
-    """Open the Hallspeak `/admin` UI in Firefox."""
     _drop_sudo_for_desktop_script(script_path, args, "./open-admin.py")
 
     env_file = Path(os.environ.get("HALLSPEAK_ENV_FILE", "/opt/hallspeak/.env"))
@@ -210,12 +206,12 @@ def run_open_admin(script_path: str, args: List[str], *, wait: bool = False) -> 
     browser = os.environ.get("HALLSPEAK_BROWSER", "firefox")
 
     if wait:
-        _wait_https_api(15)
+        wait_local_https(15)
 
     explicit_url = os.environ.get("HALLSPEAK_ADMIN_URL", "")
     if explicit_url:
         url = explicit_url
-    elif pinned_ip:
+    elif pinned_ip and _is_valid_ipv4(pinned_ip):
         addrs = subprocess.run(["ip", "-4", "-o", "addr", "show"], capture_output=True, text=True, check=False).stdout
         url = f"https://{pinned_ip}/admin" if f" {pinned_ip}/" in addrs else "https://127.0.0.1/admin"
     else:
@@ -226,7 +222,6 @@ def run_open_admin(script_path: str, args: List[str], *, wait: bool = False) -> 
 
 
 def run_guest_qr(script_path: str, args: List[str]) -> int:
-    """Prompt for the Event PIN via Zenity and generate a plain-HTTP guest QR code."""
     _drop_sudo_for_desktop_script(script_path, args, "./guest-qr.py")
 
     for cmd_name in ("zenity", "qrencode"):
@@ -247,7 +242,7 @@ def run_guest_qr(script_path: str, args: List[str]) -> int:
         ],
         capture_output=True,
         text=True,
-         stderr=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
         check=False,
     )
     pin = re.sub(r"[\s-]+", "", zen.stdout)
@@ -291,26 +286,8 @@ def run_guest_qr(script_path: str, args: List[str]) -> int:
     return 0
 
 
-def ensure_persistent_journal() -> str:
-    Path("/var/log/journal").mkdir(parents=True, exist_ok=True)
-    subprocess.run(
-        ["systemd-tmpfiles", "--create", "--prefix", "/var/log/journal"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
-    changed = write_if_changed(
-        Path("/etc/systemd/journald.conf.d/99-hallspeak-persist.conf"),
-        "[Journal]\nStorage=persistent\nSystemMaxUse=200M\n",
-    )
-    if changed:
-        subprocess.run(["systemctl", "restart", "systemd-journald"], check=True)
-        return "Configured persistent journal (/var/log/journal, max 200M)."
-    return "Persistent journal already configured (/var/log/journal, max 200M)."
-
-
 def run_debug_crash(*, setup_only: bool = False, cli_laptop: Optional[str] = None, prog_name: str = "./debug-crash.py") -> int:
-    """Arm persistent journald and collect kernel/hardware crash evidence."""
+    install_signal_handlers()
     if setup_only:
         print(ensure_persistent_journal())
         subprocess.run(["journalctl", "--list-boots"], stderr=subprocess.DEVNULL, check=False)
@@ -323,6 +300,7 @@ def run_debug_crash(*, setup_only: bool = False, cli_laptop: Optional[str] = Non
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_dir = Path(os.environ.get("CRASH_REPORT_DIR", f"/var/tmp/hallspeak-crash-{stamp}"))
     out_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(out_dir, 0o700)
     report_path = out_dir / "report.txt"
     report_lines: List[str] = []
 
@@ -343,13 +321,12 @@ def run_debug_crash(*, setup_only: bool = False, cli_laptop: Optional[str] = Non
     log(f"Kernel:   {platform.platform()}")
     log(f"Uptime:   {uptime_out}")
 
-    section("1. Persistent journal (so the next panic survives reboot)")
+    section("1. Persistent journal")
     log(ensure_persistent_journal())
-    log("Boots known to journalctl:")
     boots = subprocess.run(["journalctl", "--list-boots"], capture_output=True, text=True, check=False)
     log(boots.stdout.rstrip() if boots.returncode == 0 else "(journalctl --list-boots unavailable)")
 
-    section("2. Previous boot: kernel log (Oops / BUG / panic / Call Trace)")
+    section("2. Previous boot: kernel log")
     kprev = subprocess.run(
         ["journalctl", "-k", "-b", "-1", "--no-pager"],
         capture_output=True,
@@ -371,13 +348,12 @@ def run_debug_crash(*, setup_only: bool = False, cli_laptop: Optional[str] = Non
         ]
         if hits:
             (out_dir / "kernel-prev-boot-hits.txt").write_text("\n".join(hits) + "\n", encoding="utf-8")
-            log("Matches:")
             for h in hits:
                 log(h)
         else:
-            log("No classic panic/Oops/MCE strings in previous-boot kernel log (hard freeze may not have flushed).")
+            log("No panic/Oops/MCE strings in previous-boot kernel log.")
     else:
-        log("No previous boot in journal (-b -1). Either first boot after enabling persist, or journal was volatile.")
+        log("No previous boot in journal (-b -1).")
 
     section("3. Previous boot: priority err and above")
     eprev = subprocess.run(
@@ -404,7 +380,7 @@ def run_debug_crash(*, setup_only: bool = False, cli_laptop: Optional[str] = Non
     if ecur.strip():
         log(ecur.rstrip())
 
-    section("5. pstore (firmware/ramoops panic remnants across reboot)")
+    section("5. pstore")
     pstore_dir = Path("/sys/fs/pstore")
     if pstore_dir.is_dir():
         ls_out = subprocess.run(["ls", "-la", str(pstore_dir)], capture_output=True, text=True, check=False).stdout
@@ -414,17 +390,16 @@ def run_debug_crash(*, setup_only: bool = False, cli_laptop: Optional[str] = Non
             if item.is_file():
                 shutil.copy2(item, out_dir / f"pstore-{item.name}")
                 log(f"--- {item} ---")
-                preview = "\n".join(item.read_text(encoding="utf-8", errors="replace").splitlines()[:80])
-                log(preview)
+                log("\n".join(item.read_text(encoding="utf-8", errors="replace").splitlines()[:80]))
     else:
-        log("/sys/fs/pstore not present on this kernel/firmware.")
+        log("/sys/fs/pstore not present.")
 
     section(f"6. Hardware diagnostics ({laptop_driver.driver_name})")
     diag_txt = laptop_driver.collect_diagnostics()
     (out_dir / "hardware.txt").write_text(diag_txt, encoding="utf-8")
     log(diag_txt.rstrip())
 
-    section("7. Hallspeak / Docker quick status")
+    section("7. Hallspeak / Docker status")
     status_parts: List[str] = []
     for st_cmd in (
         ["systemctl", "is-active", "hallspeak"],
@@ -441,12 +416,10 @@ def run_debug_crash(*, setup_only: bool = False, cli_laptop: Optional[str] = Non
     (out_dir / "hallspeak-status.txt").write_text(status_txt, encoding="utf-8")
     log(status_txt.rstrip())
 
-    section("Done")
+    section("Summary")
     log(f"Full bundle: {out_dir}")
-    log(f"Summary:     {report_path}")
-    log("")
-    log("If the machine hard-froze with a dump on screen: photograph it before reboot.")
-    log(f"After the next crash: sudo {prog_name}")
+    log(f"Report:      {report_path}")
+    log(f"After next crash: sudo {prog_name}")
 
     report_path.write_text("\n".join(report_lines) + "\n", encoding="utf-8")
 
@@ -456,6 +429,7 @@ def run_debug_crash(*, setup_only: bool = False, cli_laptop: Optional[str] = Non
         if dest.exists():
             shutil.rmtree(dest)
         shutil.copytree(out_dir, dest)
+        os.chmod(dest, 0o700)
         chown_recursive(dest, desktop_user.uid, desktop_user.gid)
         print(f"Copied report to {dest}")
 

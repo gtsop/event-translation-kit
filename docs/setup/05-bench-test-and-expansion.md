@@ -1,14 +1,5 @@
 # Step 5: Bench Test & Expansion
 
-## Supported hardware
-
-| Role | Supported model |
-|------|-----------------|
-| **Laptop** | Lenovo ThinkPad X201 |
-| **Router** | GL.iNet GL-AR750 |
-| **WAP** | TP-Link TL-WA1201 |
-| **Switch** | Netgear GS305v3 |
-
 Assemble the kit on the bench, create the Hallspeak admin account (so operators go straight to login), and verify playback on a real phone.
 
 ## 1. Assemble and boot

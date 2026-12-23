@@ -1,4 +1,4 @@
-"""Unit tests for TP-Link TL-WA1201 HTTP crypto helpers and firmware matching."""
+"""Unit tests for TP-Link TL-WA1201 HTTP crypto helpers, verification, and firmware matching."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from hardware.wap.wa1201.wa1201_api import (
     extract_firmware_file,
     tddp_security_encode,
     validate_firmware_matches_hardware,
+    verify_wap_info,
 )
 
 
@@ -47,3 +48,38 @@ def test_extract_firmware_and_hw_validation(tmp_path: Path) -> None:
     validate_firmware_matches_hardware(extracted, "2")
     with pytest.raises(WapError):
         validate_firmware_matches_hardware(extracted, "3")
+
+
+def test_verify_wap_info_checks_all_fields() -> None:
+    good = {
+        "mode": "ap",
+        "wifi_2g_enable": "off",
+        "wifi_5g_enable": "on",
+        "ssid_5g": "Hallspeak-Audio",
+        "channel_5g": "36",
+        "htmode_5g": "40",
+        "wps_enable": "off",
+        "portal_enable": "off",
+        "dhcp_enable": "off",
+        "isolate_5g": "on",
+        "lan_ip": "10.10.10.2",
+    }
+    verify_wap_info(
+        good,
+        expected_ssid="Hallspeak-Audio",
+        expected_channel=36,
+        expected_htmode="40",
+        expected_isolate=True,
+        expected_ip="10.10.10.2",
+    )
+
+    bad = dict(good, dhcp_enable="on")
+    with pytest.raises(WapError, match="dhcp_enable"):
+        verify_wap_info(
+            bad,
+            expected_ssid="Hallspeak-Audio",
+            expected_channel=36,
+            expected_htmode="40",
+            expected_isolate=True,
+            expected_ip="10.10.10.2",
+        )

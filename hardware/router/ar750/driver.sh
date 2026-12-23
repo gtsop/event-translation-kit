@@ -5,6 +5,157 @@
 #   3. Downloads & SHA-256 verifies latest official GL.iNet firmware via laptop Wi-Fi and flashes via SSH
 #   4. Applies OpenWrt UCI settings, switches LAN to 10.10.10.1/24, and verifies DHCP/DNS
 
+ar750_probe_oobe_http() {
+  local eth_dev="$1" ip="$2" resp=""
+  if resp="$(curl --interface "${eth_dev}" -fsS --max-time 2 "http://${ip}/rpc" \
+    -H 'glinet: 1' \
+    -H 'Content-Type: application/json' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"call","params":["","ui","check_initialized",{}]}' 2>/dev/null)"; then
+    local state
+    state="$(printf '%s' "${resp}" | python3 -c '
+import json, sys
+try:
+    res = json.load(sys.stdin).get("result")
+    if isinstance(res, dict):
+        if res.get("initialized") is False or res.get("inited") in (False, 0, "0"):
+            print("uninitialized_v4")
+        else:
+            print("initialized")
+except Exception:
+    pass
+')"
+    [[ -n "${state}" ]] && { printf '%s\n' "${state}"; return 0; }
+  fi
+  if resp="$(curl --interface "${eth_dev}" -fsS --max-time 2 "http://${ip}/cgi-bin/api/router/hello" 2>/dev/null)"; then
+    local state3
+    state3="$(printf '%s' "${resp}" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    if "configured" in d or "inited" in d:
+        val = d.get("configured", d.get("inited"))
+        print("uninitialized_v3" if val in (False, 0, "0", "false") else "initialized")
+except Exception:
+    pass
+')"
+    [[ -n "${state3}" ]] && { printf '%s\n' "${state3}"; return 0; }
+  fi
+  printf 'unknown\n'
+}
+
+# Emits: STATUS<TAB>NAME<TAB>DETAIL<TAB>FIXABLE
+driver_router_check() {
+  local router_final_ip="${ROUTER_FINAL_IP:-10.10.10.1}"
+  local eth_dev
+  eth_dev="$(nmcli -t -f DEVICE,TYPE device status 2>/dev/null | awk -F: '$2=="ethernet"{print $1; exit}' || true)"
+  if [[ -z "${eth_dev}" ]]; then
+    eth_dev="$(ip -o link show | awk -F': ' '$2 ~ /^(en|eth)/ {print $2; exit}' || true)"
+  fi
+  if [[ -z "${eth_dev}" ]]; then
+    printf 'FAIL\tEthernet interface\tNo wired Ethernet port detected on laptop\t0\n'
+    return 0
+  fi
+
+  local carrier="0"
+  [[ -r "/sys/class/net/${eth_dev}/carrier" ]] && carrier="$(cat "/sys/class/net/${eth_dev}/carrier" 2>/dev/null || echo 0)"
+
+  if [[ "${carrier}" == "1" ]] && ping -I "${eth_dev}" -c 1 -W 1 "${router_final_ip}" >/dev/null 2>&1; then
+    printf 'OK\tRouter static IP\tReachable at %s on %s\t0\n' "${router_final_ip}" "${eth_dev}"
+
+    local oobe
+    oobe="$(ar750_probe_oobe_http "${eth_dev}" "${router_final_ip}")"
+    if [[ "${oobe}" == "initialized" ]]; then
+      printf 'OK\tAdmin initialization\tInitialized on %s\t0\n' "${router_final_ip}"
+    elif [[ "${oobe}" == uninitialized_* ]]; then
+      printf 'FAIL\tAdmin initialization\tUninitialized (%s) at %s\t1\n' "${oobe}" "${router_final_ip}"
+    fi
+
+    local dns_res
+    dns_res="$(python3 - "${router_final_ip}" <<'PY'
+import socket, struct, sys, time
+ip = sys.argv[1]
+q = struct.pack(">HHHHHH", 0x4853, 0x0100, 1, 0, 0, 0)
+for part in (b"probe", b"hallspeak", b"invalid"):
+    q += bytes([len(part)]) + part
+q += b"\x00" + struct.pack(">HH", 1, 1)
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.settimeout(0.4)
+t0 = time.monotonic()
+try:
+    s.sendto(q, (ip, 53))
+    data, _ = s.recvfrom(512)
+    ms = int((time.monotonic() - t0) * 1000)
+    rcode = data[3] & 0x0F if len(data) >= 4 else -1
+    print(f"OK:{ms}:{rcode}")
+except Exception:
+    print("FAIL")
+finally:
+    s.close()
+PY
+)"
+    if [[ "${dns_res}" == OK:* ]]; then
+      local ms="${dns_res#OK:}"
+      ms="${ms%%:*}"
+      printf 'OK\tOffline DNS (dnsmasq)\tAnswered on %s:53 in %s ms (no-resolv active)\t0\n' "${router_final_ip}" "${ms}"
+    else
+      printf 'FAIL\tOffline DNS (dnsmasq)\tNo fast DNS reply from %s:53 (run router fix)\t1\n' "${router_final_ip}"
+    fi
+
+    local ssh_open
+    ssh_open="$(python3 - "${router_final_ip}" <<'PY'
+import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.settimeout(0.5)
+try:
+    s.connect((sys.argv[1], 22))
+    print("yes")
+except Exception:
+    print("no")
+finally:
+    s.close()
+PY
+)"
+    if [[ "${ssh_open}" == "yes" ]]; then
+      printf 'OK\tSSH management\tDropbear listening on %s:22\t0\n' "${router_final_ip}"
+    else
+      printf 'WARN\tSSH management\tPort 22 not open on %s\t1\n' "${router_final_ip}"
+    fi
+  else
+    local found_factory=0 factory_oobe="unknown"
+    if [[ "${EUID}" -eq 0 && "${carrier}" == "1" ]]; then
+      local had_temp=0
+      if ip -4 -o addr show dev "${eth_dev}" | grep -q ' 192\.168\.8\.'; then
+        had_temp=1
+      else
+        ip addr replace "${ROUTER_FACTORY_SETUP_CIDR}" dev "${eth_dev}" 2>/dev/null || true
+      fi
+      if ping -I "${eth_dev}" -c 1 -W 1 "${ROUTER_FACTORY_IP}" >/dev/null 2>&1; then
+        found_factory=1
+        factory_oobe="$(ar750_probe_oobe_http "${eth_dev}" "${ROUTER_FACTORY_IP}")"
+      fi
+      if (( had_temp == 0 )); then
+        ip addr del "${ROUTER_FACTORY_SETUP_CIDR}" dev "${eth_dev}" 2>/dev/null || true
+      fi
+    fi
+
+    if (( found_factory == 1 )); then
+      printf 'FAIL\tRouter configuration\tFactory %s detected at %s (%s); ready for headless setup -> %s\t1\n' \
+        "${DRIVER_NAME}" "${ROUTER_FACTORY_IP}" "${factory_oobe}" "${router_final_ip}"
+    elif [[ "${carrier}" != "1" ]]; then
+      printf 'WARN\tRouter reachability\tEthernet cable unplugged on %s (cannot probe %s)\t0\n' "${eth_dev}" "${router_final_ip}"
+    else
+      printf 'WARN\tRouter reachability\tNo reply at %s or factory %s on %s (plug %s into laptop or switch Port 1)\t1\n' \
+        "${router_final_ip}" "${ROUTER_FACTORY_IP}" "${eth_dev}" "${ROUTER_LAN_PORT_LABEL:-LAN}"
+    fi
+  fi
+
+  if command -v nmcli >/dev/null 2>&1 && [[ "$(nmcli radio wifi 2>/dev/null || true)" == "enabled" ]]; then
+    if nmcli -t -f SSID dev wifi list --rescan no 2>/dev/null | grep -qiE '^GL-AR750'; then
+      printf 'FAIL\tRouter Wi-Fi radios\tDefault GL-AR750-* SSID is broadcasting on air (must be disabled)\t1\n'
+    fi
+  fi
+}
+
 driver_router_configure() {
   local router_final_ip="${ROUTER_FINAL_IP:-10.10.10.1}"
   local hallspeak_ip="${HALLSPEAK_IP:-10.10.10.10}"
@@ -433,7 +584,7 @@ for item in data.get("info", []):
     if item.get("model") == "ar750" and item.get("stage") == "RELEASE":
         dl = (item.get("download") or [{}])[0]
         if dl.get("link") and dl.get("sha256") and dl.get("name"):
-            print(f"{item[\"version\"]}\t{dl[\"name\"]}\t{dl[\"sha256\"].lower()}\t{dl[\"link\"]}")
+            print("\t".join([item["version"], dl["name"], dl["sha256"].lower(), dl["link"]]))
             break
 ')"
         [[ -n "${parsed}" ]] && printf '%s\n' "${parsed}" >"${cache_dir}/latest.tsv"

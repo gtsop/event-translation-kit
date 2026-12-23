@@ -4,20 +4,20 @@
 
 - **GL.iNet GL-AR750** (`hardware/router/ar750`)
 
-`configure-router.sh` loads the selected router driver from `/opt/hallspeak/hardware.conf` (or `--router <id>`) and configures the router headlessly from the laptop terminal. No browser and no `WAN` cable are needed.
+Select **Router** in `sudo ./kit.sh` and press `f` (or press `x` in `kit.sh` to factory-reset an already initialized router first). You can also run `configure-router.sh` directly from the terminal. No browser and no `WAN` cable are needed.
 
 ## 1. Connect the router to the laptop
 
 1. Power the router (`WAN` empty) and wait ~1 minute until booted.
    - **Brand-new unit**: already factory-fresh.
-   - **Previously used unit (password known)**: pass `--reset` in §2 to wipe `/overlay` programmatically.
+   - **Previously used unit (password known)**: press `x` in `kit.sh` (or pass `--reset` below) to wipe `/overlay` programmatically.
    - **Previously used unit (locked out / forgotten password)**: perform a physical factory reset while booted.
    - *GL-AR750 note*: power via its **5V / 2A Micro-USB** port; for a physical reset, hold the bottom **Reset** button for ~10 seconds while booted until the LED blinks rapidly (~4 Hz), release, and wait ~1–2 minutes (holding Reset during power-on enters U-Boot recovery instead).
 2. Plug an Ethernet cable from the laptop into the router's LAN port (`LAN1` on the GL-AR750; leave `WAN` empty).
 
 ## 2. Run headless router setup
 
-With the laptop connected to home/office Wi‑Fi (so the driver can fetch and cache the latest router firmware), run:
+With the laptop connected to home/office Wi‑Fi (so the driver can fetch and cache the latest router firmware), either select **Router** in `sudo ./kit.sh` and press `f`, or run directly:
 
 ```sh
 cd ~/event-translation-kit/scripts

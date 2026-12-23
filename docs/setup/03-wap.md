@@ -8,12 +8,11 @@
 
 1. Power the WAP (`12V` DC barrel on the TL-WA1201) with no DHCP server attached and wait ~45 seconds for solid LEDs. (If previously configured, hold the rear **Reset** pinhole for ~8 seconds until LEDs flash.)
 2. Connect via either:
-   - **Ethernet from the laptop**: run:
+   - **Ethernet from the laptop**: select **WAP** in `sudo ./kit.sh` and press `f` (which adds `192.168.0.100/24`, offers to open `http://192.168.0.254` in Firefox, and cleans up the temporary subnet once you press Enter after saving), or run directly:
      ```sh
      cd ~/event-translation-kit/scripts
      sudo ./configure-wap.sh
      ```
-     This loads the selected WAP driver (`hardware/wap/wa1201`), adds `192.168.0.100/24` on the laptop's Ethernet port, pings the factory IP, and prints the target settings. Open **`http://192.168.0.254`**.
    - **Wi‑Fi** (*TL-WA1201 alternative*): join the default SSID/password printed on the bottom label and open **`http://tplinkap.net`**.
 3. Set a WAP admin password when prompted.
 

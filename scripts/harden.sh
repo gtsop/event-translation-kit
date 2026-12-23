@@ -159,12 +159,14 @@ fi
 if [[ "${SCRIPT_DIR}" != "${APP_DIR}/scripts" ]]; then
   rm -rf "${APP_DIR}/scripts"
   mkdir -p "${APP_DIR}/scripts/lib"
-  cp -f "${SCRIPT_DIR}/lib/hardware.sh" "${APP_DIR}/scripts/lib/hardware.sh"
-  for helper in setup.sh start-hallspeak.sh detect-public-address.sh open-admin.sh guest-qr.sh wipe-event-data.sh enable-wifi-debug.sh setup-lan-ip.sh configure-router.sh configure-wap.sh configure-switch.sh debug-crash.sh; do
+  for lib_file in hardware.sh checks.sh tui.py; do
+    cp -f "${SCRIPT_DIR}/lib/${lib_file}" "${APP_DIR}/scripts/lib/${lib_file}"
+  done
+  for helper in kit.sh start-hallspeak.sh detect-public-address.sh open-admin.sh guest-qr.sh wipe-event-data.sh enable-wifi-debug.sh setup-lan-ip.sh configure-router.sh configure-wap.sh configure-switch.sh debug-crash.sh; do
     [[ -f "${SCRIPT_DIR}/${helper}" ]] && cp -f "${SCRIPT_DIR}/${helper}" "${APP_DIR}/scripts/${helper}"
   done
 fi
-chmod 755 "${APP_DIR}/scripts/"*.sh "${APP_DIR}/scripts/lib/hardware.sh"
+chmod 755 "${APP_DIR}/scripts/"*.sh "${APP_DIR}/scripts/lib/"*
 
 if [[ -d "${REPO_ROOT}/hardware" && "${REPO_ROOT}/hardware" != "${APP_DIR}/hardware" ]]; then
   rm -rf "${APP_DIR}/hardware"

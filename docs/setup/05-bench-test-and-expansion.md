@@ -18,7 +18,7 @@ Assemble the kit on the bench, create the Hallspeak admin account (so operators 
    - **Port 2 (`2: LAPTOP`)** ↔ Laptop Ethernet port
    - **Port 3 (`3: WAP`)** ↔ WAP Ethernet port
 2. Plug the **USB headset** into the laptop.
-3. Switch on the power strip and boot the laptop.
+3. Switch on the power strip, boot the laptop, and run `sudo /opt/hallspeak/scripts/kit.sh` to verify all four hardware roles show `[READY]` (and press `[w]` inside `kit.sh` to lock down laptop Wi‑Fi once setup downloads are finished).
 
 ## 2. Create the admin account
 

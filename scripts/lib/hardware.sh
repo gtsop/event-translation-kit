@@ -33,7 +33,7 @@ list_supported_drivers() {
     name="$(awk -F= '/^DRIVER_NAME=/{sub(/^[^=]*=/,""); gsub(/^["'\''[:space:]]+|["'\''[:space:]]+$/,""); print; exit}' "${conf}")"
     [[ -n "${id}" ]] || id="$(basename "${dir}")"
     [[ -n "${name}" ]] || name="${id}"
-    printf '%s\t%s\n' "${id}" "${name}"
+    printf '%s\n' "${id}" "${name}"
   done
 }
 
@@ -55,39 +55,53 @@ driver_display_name() {
   printf '%s\n' "${model}"
 }
 
-load_saved_hardware_selection() {
-  LAPTOP_MODEL="${HALLSPEAK_LAPTOP:-}"
-  ROUTER_MODEL="${HALLSPEAK_ROUTER:-}"
-  WAP_MODEL="${HALLSPEAK_WAP:-}"
-  SWITCH_MODEL="${HALLSPEAK_SWITCH:-}"
-
-  if [[ -f "${HARDWARE_STATE_FILE}" ]]; then
-    local saved_laptop saved_router saved_wap saved_switch
-    saved_laptop="$(awk -F= '/^LAPTOP_MODEL=/{gsub(/[[:space:]"'\'']/,"",$2); print $2; exit}' "${HARDWARE_STATE_FILE}" 2>/dev/null || true)"
-    saved_router="$(awk -F= '/^ROUTER_MODEL=/{gsub(/[[:space:]"'\'']/,"",$2); print $2; exit}' "${HARDWARE_STATE_FILE}" 2>/dev/null || true)"
-    saved_wap="$(awk -F= '/^WAP_MODEL=/{gsub(/[[:space:]"'\'']/,"",$2); print $2; exit}' "${HARDWARE_STATE_FILE}" 2>/dev/null || true)"
-    saved_switch="$(awk -F= '/^SWITCH_MODEL=/{gsub(/[[:space:]"'\'']/,"",$2); print $2; exit}' "${HARDWARE_STATE_FILE}" 2>/dev/null || true)"
-    [[ -z "${LAPTOP_MODEL}" ]] && LAPTOP_MODEL="${saved_laptop}"
-    [[ -z "${ROUTER_MODEL}" ]] && ROUTER_MODEL="${saved_router}"
-    [[ -z "${WAP_MODEL}" ]] && WAP_MODEL="${saved_wap}"
-    [[ -z "${SWITCH_MODEL}" ]] && SWITCH_MODEL="${saved_switch}"
-  fi
+get_hardware_state_kv() {
+  local key="$1"
+  [[ -f "${HARDWARE_STATE_FILE}" ]] || return 0
+  awk -F= -v k="${key}" '$1 == k { sub(/^[^=]*=/, ""); gsub(/^[[:space:]"'\'']+|[[:space:]"'\'']+$/, ""); print; exit }' "${HARDWARE_STATE_FILE}" 2>/dev/null || true
 }
 
-save_hardware_selection() {
+set_hardware_state_kv() {
   [[ "${EUID}" -eq 0 ]] || return 0
-  local dir tmp desired
+  local key="$1" val="$2" dir tmp
   dir="$(dirname "${HARDWARE_STATE_FILE}")"
   mkdir -p "${dir}"
-  desired="$(printf 'LAPTOP_MODEL=%s\nROUTER_MODEL=%s\nWAP_MODEL=%s\nSWITCH_MODEL=%s\n' \
-    "${LAPTOP_MODEL}" "${ROUTER_MODEL}" "${WAP_MODEL}" "${SWITCH_MODEL}")"
   tmp="$(mktemp)"
-  printf '%s\n' "${desired}" >"${tmp}"
+  if [[ -f "${HARDWARE_STATE_FILE}" ]]; then
+    awk -v k="${key}" -v v="${val}" '
+      BEGIN { done = 0 }
+      index($0, k "=") == 1 { print k "=" v; done = 1; next }
+      { print }
+      END { if (!done) print k "=" v }
+    ' "${HARDWARE_STATE_FILE}" >"${tmp}"
+  else
+    printf '%s=%s\n' "${key}" "${val}" >"${tmp}"
+  fi
   if [[ ! -f "${HARDWARE_STATE_FILE}" ]] || ! cmp -s "${tmp}" "${HARDWARE_STATE_FILE}"; then
     cat "${tmp}" >"${HARDWARE_STATE_FILE}"
     chmod 0644 "${HARDWARE_STATE_FILE}"
   fi
   rm -f "${tmp}"
+}
+
+load_saved_hardware_selection() {
+  LAPTOP_MODEL="${HALLSPEAK_LAPTOP:-$(get_hardware_state_kv LAPTOP_MODEL)}"
+  ROUTER_MODEL="${HALLSPEAK_ROUTER:-$(get_hardware_state_kv ROUTER_MODEL)}"
+  WAP_MODEL="${HALLSPEAK_WAP:-$(get_hardware_state_kv WAP_MODEL)}"
+  SWITCH_MODEL="${HALLSPEAK_SWITCH:-$(get_hardware_state_kv SWITCH_MODEL)}"
+}
+
+save_hardware_selection() {
+  [[ "${EUID}" -eq 0 ]] || return 0
+  local prev_switch
+  prev_switch="$(get_hardware_state_kv SWITCH_MODEL)"
+  set_hardware_state_kv "LAPTOP_MODEL" "${LAPTOP_MODEL}"
+  set_hardware_state_kv "ROUTER_MODEL" "${ROUTER_MODEL}"
+  set_hardware_state_kv "WAP_MODEL" "${WAP_MODEL}"
+  set_hardware_state_kv "SWITCH_MODEL" "${SWITCH_MODEL}"
+  if [[ -n "${prev_switch}" && "${prev_switch}" != "${SWITCH_MODEL}" ]]; then
+    set_hardware_state_kv "SWITCH_LABELS_CONFIRMED" "0"
+  fi
 }
 
 category_label() {
@@ -211,7 +225,7 @@ ensure_hardware_selection() {
   echo "==> Active hardware profile: laptop=${LAPTOP_MODEL} ($(driver_display_name laptop "${LAPTOP_MODEL}")), router=${ROUTER_MODEL} ($(driver_display_name router "${ROUTER_MODEL}")), wap=${WAP_MODEL} ($(driver_display_name wap "${WAP_MODEL}")), switch=${SWITCH_MODEL} ($(driver_display_name switch "${SWITCH_MODEL}"))" >&2
 }
 
-# Ensure a single category model is known (without prompting for unrelated categories if only running a single-device tool).
+# Ensure a single category model is known.
 ensure_single_category_model() {
   local category="$1" cli_override="${2:-}" force_prompt="${3:-0}" auto_yes="${4:-0}"
   load_saved_hardware_selection

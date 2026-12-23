@@ -22,4 +22,4 @@ This document defines general writing, scripting, and repository conventions for
 - **Hardware abstraction**: Refer to generic device roles first in orchestration logic and guides. Isolate model-specific logic inside dedicated hardware driver directories rather than scattering model assumptions across core scripts.
 - **No parallel leftovers**: Maintain one canonical location for scripts and templates. Remove deprecated files and directories completely during refactors.
 - **Docs and code in lockstep**: Update documentation in the same change whenever paths, flags, or workflows change.
-- **Atomic commits**: When executing multi-step refactors, commit each logical step cleanly before starting the next.
+- **No unsolicited commits**: Never run `git commit` on your own. Only commit when the user explicitly asks for it.

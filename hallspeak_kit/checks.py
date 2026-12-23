@@ -103,6 +103,7 @@ def check_laptop_role(
 
     caddyfile = app_dir / "Caddyfile"
     compose_file = app_dir / "compose.yaml"
+    caddy_txt = ""
     if (app_dir / ".env").is_file() and caddyfile.is_file() and compose_file.is_file():
         caddy_txt = caddyfile.read_text(encoding="utf-8", errors="replace")
         if (
@@ -111,6 +112,7 @@ def check_laptop_role(
             and env_map.get("HOST") == "127.0.0.1"
             and env_map.get("MEDIA_RTC_PORT_BASE") == rtc_start
             and f"https://{hallspeak_ip}" in caddy_txt
+            and f"default_sni {hallspeak_ip}" in caddy_txt
         ):
             results.append(
                 CheckItem("OK", "Hallspeak config", f"Pinned to {hallspeak_ip} (loopback backend + Caddy :80/:443)")
@@ -122,15 +124,47 @@ def check_laptop_role(
     else:
         results.append(CheckItem("FAIL", "Hallspeak config", "/opt/hallspeak stack files missing", True))
 
+    eth_dev = detect_ethernet_device()
+    eth_cidrs = list_ipv4_cidrs(eth_dev) if eth_dev else []
+    want_cidr = f"{hallspeak_ip}/24"
+    has_kit_ip = want_cidr in eth_cidrs
+
     https_code, _ = probe_local_http("/api/version", https=True)
     http_code, _ = probe_local_http("/api/version", https=False)
     https_ok = 200 <= https_code < 400
     http_ok = 200 <= http_code < 400
     svc_enabled = _systemctl_check("is-enabled", "hallspeak.service") == "enabled"
 
-    if https_ok and http_ok and svc_enabled:
+    lan_stack_ok = True
+    if has_kit_ip and https_ok and http_ok:
+        lan_https_code, _ = probe_local_http("/api/version", https=True, host=hallspeak_ip)
+        lan_http_code, _ = probe_local_http("/api/version", https=False, host=hallspeak_ip)
+        lan_stack_ok = (200 <= lan_https_code < 400) and (200 <= lan_http_code < 400)
+
+    caddy_mount_ok = True
+    if has_docker and caddy_txt and https_ok:
+        mounted = subprocess.run(
+            ["docker", "exec", "hallspeak-caddy", "cat", "/etc/caddy/Caddyfile"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if mounted.returncode == 0 and mounted.stdout != caddy_txt:
+            caddy_mount_ok = False
+
+    if https_ok and http_ok and lan_stack_ok and caddy_mount_ok and svc_enabled:
+        target_note = f"{hallspeak_ip} & 127.0.0.1" if has_kit_ip else "127.0.0.1"
         results.append(
-            CheckItem("OK", "Hallspeak & Caddy stack", "Running (:443 HTTPS + :80 HTTP responding, boot-enabled)")
+            CheckItem("OK", "Hallspeak & Caddy stack", f"Running ({target_note} :443 HTTPS + :80 HTTP responding)")
+        )
+    elif https_ok and http_ok and (not lan_stack_ok or not caddy_mount_ok):
+        results.append(
+            CheckItem(
+                "FAIL",
+                "Hallspeak & Caddy stack",
+                f"Stale Caddy container or TLS cert on {hallspeak_ip} (auto-fix recreates stack)",
+                True,
+            )
         )
     else:
         results.append(
@@ -147,14 +181,10 @@ def check_laptop_role(
         elif loc:
             results.append(CheckItem("OK", "Hallspeak admin account", f"Created (redirects to {loc})"))
 
-    eth_dev = detect_ethernet_device()
     if not eth_dev:
         results.append(CheckItem("FAIL", "Wired Ethernet", "No Ethernet interface detected"))
     else:
-        cidrs = list_ipv4_cidrs(eth_dev)
-        want_cidr = f"{hallspeak_ip}/24"
-        has_kit_ip = want_cidr in cidrs
-        extra_ips = any(c != want_cidr for c in cidrs)
+        extra_ips = any(c != want_cidr for c in eth_cidrs)
         carrier_conf = Path("/etc/NetworkManager/conf.d/99-hallspeak-carrier.conf").is_file()
 
         if has_kit_ip and not extra_ips and carrier_conf:
@@ -306,11 +336,10 @@ def collect_all_checks(
         laptop_items = fut_laptop.result()
         switch_items = fut_switch.result()
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        fut_router = pool.submit(router_drv.check)
-        fut_wap = pool.submit(wap_drv.check)
-        router_items = fut_router.result()
-        wap_items = fut_wap.result()
+    # Router and WAP checks run sequentially after laptop/switch checks so
+    # temporary setup routes/IPs on eth_dev never race with each other.
+    router_items = router_drv.check()
+    wap_items = wap_drv.check()
 
     items_by_cat: Dict[HardwareCategory, List[CheckItem]] = {
         "laptop": laptop_items,

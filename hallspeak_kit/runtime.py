@@ -69,12 +69,16 @@ def run_start_hallspeak(app_dir: Optional[Path] = None) -> int:
             "{\n"
             "\tauto_https disable_redirects\n"
             "\tlocal_certs\n"
+            f"\tdefault_sni {pub_ip}\n"
+            "\tservers {\n"
+            "\t\tprotocols h1 h2\n"
+            "\t}\n"
             "}\n\n"
-            f"https://127.0.0.1, https://{pub_ip} {{\n"
+            f"https://{pub_ip}, https://127.0.0.1, :443 {{\n"
             "\ttls internal\n"
             "\treverse_proxy 127.0.0.1:3000\n"
             "}\n\n"
-            f"http://127.0.0.1, http://{pub_ip} {{\n"
+            f"http://{pub_ip}, http://127.0.0.1, :80 {{\n"
             "\treverse_proxy 127.0.0.1:3000\n"
             "}\n"
         )
@@ -85,6 +89,17 @@ def run_start_hallspeak(app_dir: Optional[Path] = None) -> int:
             file=sys.stderr,
         )
         return 1
+
+    caddy_host_file = target_dir / "Caddyfile"
+    if not caddy_changed and caddy_host_file.is_file():
+        mounted = subprocess.run(
+            ["docker", "exec", "hallspeak-caddy", "cat", "/etc/caddy/Caddyfile"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if mounted.returncode == 0 and mounted.stdout != caddy_host_file.read_text(encoding="utf-8", errors="replace"):
+            caddy_changed = True
 
     project_name = "hallspeak"
     for cname in ("hallspeak", "hallspeak-caddy"):

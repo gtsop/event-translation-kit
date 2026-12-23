@@ -206,6 +206,7 @@ class Wa1201WapDriver(WapDriver):
                         "WARN",
                         "WAP management UI",
                         f"Ping succeeded at {wap_final_ip}, but HTTP :80 did not respond",
+                        True,
                     )
                 )
         else:

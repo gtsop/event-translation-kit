@@ -202,6 +202,18 @@ def test_render_kit_env_and_laptop_check_agreement(tmp_path: Path) -> None:
     cfg_check = next(c for c in items if c.name == "Hallspeak config")
     assert cfg_check.status == "OK"
 
+    for cf_name in ("Caddyfile.base", "Caddyfile.kit"):
+        cf_txt = (conf_dir / cf_name).read_text(encoding="utf-8")
+        assert "default_sni 10.10.10.10" in cf_txt
+        assert "protocols h1 h2" in cf_txt
+
+    # Old Caddyfile lacking default_sni must be flagged fixable so kit.py updates it
+    write_if_changed(tmp_path / "Caddyfile", "https://10.10.10.10 {\n\ttls internal\n}\n")
+    items_stale = check_laptop_role(reg.get_laptop_driver("x201"), app_dir=tmp_path)
+    stale_cfg = next(c for c in items_stale if c.name == "Hallspeak config")
+    assert stale_cfg.status == "FAIL"
+    assert stale_cfg.fixable is True
+
 
 def test_ufw_rules_match_spec_validation() -> None:
     good_ufw = """Status: active

@@ -1,19 +1,25 @@
 # Caddy config for the Hallspeak field kit (/opt/hallspeak/Caddyfile).
 #
 # - Port 443 serves HTTPS for Admin login (__Host- cookie) and Speaker Studio (mic).
+#   default_sni 10.10.10.10 ensures empty-SNI IP handshakes (RFC 6066) never abort,
+#   and protocols h1 h2 avoids advertising QUIC (443/udp) when UFW only opens 443/tcp.
 # - Port 80 proxies directly to Hallspeak without redirecting to HTTPS, so guest phones
 #   open http://10.10.10.10/events/<PIN> with zero self-signed certificate warnings.
 
 {
 	auto_https disable_redirects
 	local_certs
+	default_sni 10.10.10.10
+	servers {
+		protocols h1 h2
+	}
 }
 
-https://10.10.10.10, https://127.0.0.1 {
+https://10.10.10.10, https://127.0.0.1, :443 {
 	tls internal
 	reverse_proxy 127.0.0.1:3000
 }
 
-http://10.10.10.10, http://127.0.0.1 {
+http://10.10.10.10, http://127.0.0.1, :80 {
 	reverse_proxy 127.0.0.1:3000
 }

@@ -3,13 +3,17 @@
 {
 	auto_https disable_redirects
 	local_certs
+	default_sni 10.10.10.10
+	servers {
+		protocols h1 h2
+	}
 }
 
-https://127.0.0.1, :443 {
+https://10.10.10.10, https://127.0.0.1, :443 {
 	tls internal
 	reverse_proxy 127.0.0.1:3000
 }
 
-http://127.0.0.1, :80 {
+http://10.10.10.10, http://127.0.0.1, :80 {
 	reverse_proxy 127.0.0.1:3000
 }

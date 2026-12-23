@@ -117,7 +117,7 @@ Test this yourself on one phone before the event starts: speak into the headset 
 
 | Problem | Fix |
 |---------|-----|
-| **Guest's phone says "Site can't be reached" or keeps loading** | Their phone ignored the offline Wi‑Fi and stayed on 4G/5G. Have them **turn off Mobile Data** (or tap *Keep Wi‑Fi connection* in Wi‑Fi settings) and scan the QR again. |
+| **Guest's phone says "Site can't be reached" (`ERR_CONNECTION_ABORTED` / timeout)** | Two common causes: (1) their phone ignored the offline Wi‑Fi and routed `10.10.10.10` over 4G/5G (have them **turn off Mobile Data** or tap *Stay connected / Keep Wi‑Fi* in Wi‑Fi settings), or (2) an in-app QR scanner opened `https://` instead of `http://` (open `http://10.10.10.10/events/<PIN>` in Chrome or Safari via the **Guest QR Code** Desktop shortcut). |
 | **Guest's phone shows a "Connection is not private" warning** | Make sure you used the **Guest QR Code** button on the laptop Desktop (which creates an `http://` code with no warning), rather than copying the `https://` bar from Firefox. Or tap *Advanced / Show Details → Proceed / Visit Website*. |
 | **Guest sees the language page, but it says "Offline"** | Check two things on the laptop: (1) both the **Event** switch and the **Language** switch are turned **ON** in Admin, and (2) the interpreter clicked **Go live** and sees the green **ON AIR** badge. |
 | **Audio cuts out or crackles at the back of the hall** | Move the **WAP** **higher up** (above head height) and away from walls or metal racks. People's bodies block Wi‑Fi when the unit sits low on a table. |

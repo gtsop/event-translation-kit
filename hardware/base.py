@@ -684,6 +684,12 @@ def prompt_step(
     if instructions:
         print(instructions)
     try:
+        import termios
+
+        termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)
+    except Exception:
+        pass
+    try:
         reply = input(prompt).strip()
     except EOFError as exc:
         raise RuntimeError("Setup aborted (input closed).") from exc

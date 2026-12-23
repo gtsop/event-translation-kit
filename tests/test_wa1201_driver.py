@@ -440,3 +440,31 @@ def test_wrong_password_interactive_recovery_allows_retry(monkeypatch: pytest.Mo
     monkeypatch.setenv("WAP_WIFI_PASSWORD", "ExistingWifiPass123")
 
     drv.configure(skip_update=True)
+
+
+def test_kit_tui_enter_action_invokes_wap_driver_configure(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hallspeak_kit.tui import build_role_action
+    from hardware.registry import HardwareRegistry
+
+    reg = HardwareRegistry()
+    called: Dict[str, Any] = {}
+
+    def fake_configure(**kwargs: Any) -> None:
+        called.update(kwargs)
+
+    monkeypatch.setattr(Wa1201WapDriver, "configure", staticmethod(fake_configure))
+    role = {
+        "category": "wap",
+        "label": "WAP",
+        "model_id": "wa1201",
+        "model_name": "TP-Link TL-WA1201",
+        "state": "NEEDS_FIX",
+        "fixable": True,
+        "checks": [{"status": "FAIL", "name": "WAP reachability", "detail": "No reply", "fixable": True}],
+    }
+    title, action = build_role_action(reg, role)
+    assert "WAP" in title
+    assert action() == 0
+    assert called["final_ip"] == "10.10.10.2"
+    assert called["router_ip"] == "10.10.10.1"
+

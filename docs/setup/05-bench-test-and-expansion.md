@@ -22,9 +22,10 @@ Assemble the kit on the bench, create the Hallspeak admin account (so operators 
 
 Testing with cellular data active reproduces how guest phones route traffic on an internetless Wi‑Fi network.
 
-1. Join **`Hallspeak-Audio`** on a smartphone. When iOS/Android warns *"No internet connection, Keep Wi‑Fi?"*, choose **Keep / Always Connect**.
-2. Scan `Guest-QR-<PIN>.png` (`http://10.10.10.10/events/<PIN>`) and confirm the page loads without TLS warnings.
-   - *If the page times out with **AP Isolation** enabled on your WAP firmware, run `sudo /opt/hallspeak/scripts/configure-wap.py --skip-update --no-isolation` from the laptop and retest.*
+1. Join **`Hallspeak-Audio`** on a smartphone. When iOS/Android warns *"No internet connection, Keep Wi‑Fi?"*, choose **Keep / Stay connected / Use network as is** (if you skip that prompt while Mobile Data is on, Android routes `10.10.10.10` over 4G/5G and fails with `ERR_CONNECTION_ABORTED`).
+2. Scan `Guest-QR-<PIN>.png` (`http://10.10.10.10/events/<PIN>`, plain `http://` rather than `https://` from the Admin bar) in full Chrome or Safari and confirm the page loads without TLS warnings.
+   - *If `https://10.10.10.10` aborts TLS (`ERR_CONNECTION_ABORTED`) even with Mobile Data off, run `sudo /opt/hallspeak/scripts/harden.py` on the laptop to recreate `hallspeak-caddy` with the pinned `10.10.10.10` certificate.*
+   - *If the page times out (`ERR_CONNECTION_TIMED_OUT`) with **AP Isolation** enabled on your WAP firmware, run `sudo /opt/hallspeak/scripts/configure-wap.py --skip-update --no-isolation` from the laptop and retest.*
 3. On the laptop, open **Speaker Studio** for `English`, select the **USB headset**, and click **Go live**.
 4. Tap **Play** on the phone and verify clean audio and `1` active listener in the studio for 30 seconds.
 5. Close the laptop lid for 10 seconds while speaking and confirm audio continues uninterrupted.

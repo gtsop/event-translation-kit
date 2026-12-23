@@ -11,7 +11,7 @@ import urllib.request
 from pathlib import Path
 from typing import Dict, Mapping, Optional
 
-from hardware.base import detect_ethernet_device, install_signal_handlers, strip_non_kit_ips
+from hardware.base import detect_ethernet_device, install_signal_handlers, list_ipv4_cidrs, strip_non_kit_ips
 from hardware.registry import HardwareRegistry
 
 from .common import (
@@ -27,6 +27,7 @@ from .common import (
     ensure_persistent_journal,
     get_env_kv,
     install_desktop_launchers,
+    probe_local_http,
     read_env_file,
     resolve_desktop_user,
     sync_app_bundle,
@@ -624,6 +625,23 @@ def run_harden(
         check=False,
     ).stdout.strip()
 
+    if running_c and not stack_changed:
+        mounted_cf = subprocess.run(
+            ["docker", "exec", "hallspeak-caddy", "cat", "/etc/caddy/Caddyfile"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if mounted_cf.returncode != 0 or mounted_cf.stdout != caddy_rendered:
+            stack_changed = True
+        else:
+            eth_now = detect_ethernet_device()
+            if eth_now and f"{hallspeak_ip}/24" in list_ipv4_cidrs(eth_now):
+                lan_https, _ = probe_local_http("/api/version", https=True, host=hallspeak_ip)
+                lan_http, _ = probe_local_http("/api/version", https=False, host=hallspeak_ip)
+                if not (200 <= lan_https < 400 and 200 <= lan_http < 400):
+                    stack_changed = True
+
     if stack_changed or not running_h or not running_c:
         up_env = os.environ.copy()
         up_env["COMPOSE_PROJECT_NAME"] = "hallspeak"
@@ -647,8 +665,17 @@ def run_harden(
 
     subprocess.run(["systemctl", "start", "hallspeak.service"], check=True)
 
-    if not wait_local_https(15):
-        print("Warning: https://127.0.0.1/api/version did not respond within 15s. Container status:", file=sys.stderr)
+    eth_after = detect_ethernet_device()
+    probe_host = (
+        hallspeak_ip
+        if (eth_after and f"{hallspeak_ip}/24" in list_ipv4_cidrs(eth_after))
+        else "127.0.0.1"
+    )
+    if not wait_local_https(15, host=probe_host):
+        print(
+            f"Warning: https://{probe_host}/api/version did not respond within 15s. Container status:",
+            file=sys.stderr,
+        )
         subprocess.run(["docker", "ps", "-a"], stderr=sys.stderr, check=False)
         subprocess.run(["docker", "logs", "--tail", "25", "hallspeak"], stderr=sys.stderr, check=False)
         subprocess.run(["docker", "logs", "--tail", "25", "hallspeak-caddy"], stderr=sys.stderr, check=False)

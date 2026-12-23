@@ -5,10 +5,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import http.client
+import ipaddress
 import os
 import pwd
 import re
 import shutil
+import socket
 import ssl
 import subprocess
 import sys
@@ -128,20 +130,34 @@ def write_if_changed(target: Path, content: str, mode: int = 0o644) -> bool:
     return write_text_if_changed(target, content, mode=mode, preserve_inode=True)
 
 
+class _BrowserHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPS connection omitting TLS SNI on literal IP addresses (RFC 6066)."""
+
+    def connect(self) -> None:
+        sock = socket.create_connection((self.host, self.port), self.timeout, self.source_address)
+        try:
+            ipaddress.ip_address(self.host)
+            server_hostname: Optional[str] = None
+        except ValueError:
+            server_hostname = self.host
+        self.sock = self._context.wrap_socket(sock, server_hostname=server_hostname)
+
+
 def probe_local_http(
     path: str = "/api/version",
     *,
     https: bool = True,
     timeout: float = 2.0,
+    host: str = "127.0.0.1",
 ) -> Tuple[int, Dict[str, str]]:
     try:
         if https:
             ctx = ssl._create_unverified_context()
-            conn: http.client.HTTPConnection = http.client.HTTPSConnection(
-                "127.0.0.1", 443, timeout=timeout, context=ctx
+            conn: http.client.HTTPConnection = _BrowserHTTPSConnection(
+                host, 443, timeout=timeout, context=ctx
             )
         else:
-            conn = http.client.HTTPConnection("127.0.0.1", 80, timeout=timeout)
+            conn = http.client.HTTPConnection(host, 80, timeout=timeout)
         try:
             conn.request("GET" if path == "/api/version" else "HEAD", path)
             resp = conn.getresponse()
@@ -153,9 +169,9 @@ def probe_local_http(
         return 0, {}
 
 
-def wait_local_https(seconds: int = 15) -> bool:
+def wait_local_https(seconds: int = 15, *, host: str = "127.0.0.1") -> bool:
     for idx in range(seconds):
-        status, _ = probe_local_http("/api/version", https=True, timeout=2.0)
+        status, _ = probe_local_http("/api/version", https=True, timeout=2.0, host=host)
         if 200 <= status < 400:
             return True
         if idx + 1 < seconds:

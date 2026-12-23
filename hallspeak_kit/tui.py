@@ -109,11 +109,16 @@ def draw_scanning_screen(stdscr: Any, message: str, has_color: bool) -> None:
 
 
 def run_in_terminal(stdscr: Any, title: str, action: Callable[[], Optional[int]]) -> int:
+    curses.flushinp()
+    try:
+        curses.curs_set(1)
+    except curses.error:
+        pass
     curses.def_prog_mode()
     curses.endwin()
     rc = 0
     try:
-        sys.stdout.write("\033[2J\033[H")
+        sys.stdout.write("\033[2J\033[H\033[?25h")
         sys.stdout.flush()
         print("=" * 76)
         print(f"  {title}")
@@ -357,11 +362,12 @@ def render_dashboard(
 
     cur_role = roles[selected_idx]
     checks = cur_role.get("checks", [])
-    fix_hint = (
-        " (press [f] or [Enter] to auto-fix/configure)"
-        if cur_role.get("fixable")
-        else " (press [f] to re-run setup)"
-    )
+    if cur_role.get("fixable"):
+        fix_hint = " (press [Enter] or [f] to fix/configure)"
+    elif cur_role.get("state") != "READY":
+        fix_hint = " (press [Enter] or [f] for guided setup)"
+    else:
+        fix_hint = " (press [Enter] or [f] to re-run setup)"
     detail_title = f"Checks for {cur_role['label']}: {cur_role['model_name']} [{cur_role['model_id']}]{fix_hint}"
     safe_addstr(stdscr, sep_y + 1, 2, detail_title, curses.A_BOLD)
 

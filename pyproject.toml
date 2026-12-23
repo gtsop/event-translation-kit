@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "event-translation-kit"
+version = "0.2.0"
+description = "Plug-and-play offline Hallspeak translation field kit: laptop, router, WAP, and switch"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+docs = [
+    "mkdocs>=1.4,<2.0",
+]
+dev = [
+    "mkdocs>=1.4,<2.0",
+    "pytest>=7.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["hallspeak_kit*", "hardware*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

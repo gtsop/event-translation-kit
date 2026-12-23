@@ -9,7 +9,7 @@ Type=oneshot
 RemainAfterExit=yes
 WorkingDirectory=/opt/hallspeak
 Environment=COMPOSE_PROJECT_NAME=hallspeak
-ExecStart=/opt/hallspeak/scripts/start-hallspeak.sh
+ExecStart=/opt/hallspeak/scripts/start-hallspeak.py
 ExecStop=/usr/bin/docker compose -f /opt/hallspeak/compose.yaml --env-file /opt/hallspeak/.env down
 TimeoutStartSec=300
 

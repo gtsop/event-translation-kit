@@ -11,7 +11,7 @@
 
 ## Setup order
 
-Run `sudo ./kit.sh` inside `scripts/` on the laptop to launch the interactive setup and status dashboard. It prompts for your hardware models on first run, checks the live setup state of the laptop, router, WAP, and switch, and offers to fix or provision anything out of spec automatically. You can also re-run `sudo ./kit.sh` (or `sudo ./kit.sh --check`) anytime as a compliance check before an event.
+Run `sudo ./kit.py` inside `scripts/` on the laptop to launch the interactive setup and status dashboard. It prompts for your hardware models on first run, checks the live setup state of the laptop, router, WAP, and switch, and offers to fix or provision anything out of spec automatically. You can also re-run `sudo ./kit.py` (or `sudo ./kit.py --check`) anytime as a compliance check before an event.
 
 Only Step 1 (and optional router/WAP firmware downloads in Steps 2-3) uses internet access on the laptop; everything else runs offline.
 

@@ -1,17 +1,21 @@
 # Kit Orchestration Scripts
 
-Run **`sudo ./kit.sh`** as the single interactive TUI to select your hardware models, inspect live setup/compliance checks across all four roles (`laptop`, `router`, `wap`, `switch`), and automatically provision or fix anything out of state.
+Run **`sudo ./kit.py`** as the single interactive TUI to select your hardware models, inspect live setup/compliance checks across all four roles (`laptop`, `router`, `wap`, `switch`), and automatically provision or fix anything out of state.
 
-Shared config templates live in [`config/`](config/) and model-specific hardware drivers live in [`../hardware/`](../hardware/) (`hardware/<category>/<model>/`).
+Core orchestration lives in [`../hallspeak_kit/`](../hallspeak_kit/), shared config templates live in [`config/`](config/), and hardware driver classes live in [`../hardware/`](../hardware/) (`hardware/<category>/<id>/driver.py`). All runtime scripts use only the Python 3 standard library (plus preinstalled Xubuntu system tools), so no `pip install` is required on the field laptop.
 
-## Supported hardware drivers
+## Hardware driver interface (`hardware/base.py`)
 
-| Category | Driver ID | Model | Path |
-|----------|-----------|-------|------|
-| `laptop` | `x201` | Lenovo ThinkPad X201 | `../hardware/laptop/x201` |
-| `router` | `ar750` | GL.iNet GL-AR750 | `../hardware/router/ar750` |
-| `wap` | `wa1201` | TP-Link TL-WA1201 | `../hardware/wap/wa1201` |
-| `switch` | `gs305v3` | Netgear GS305v3 | `../hardware/switch/gs305v3` |
+Each device role defines an abstract Python base class discovered automatically by `HardwareRegistry`:
+
+| Category | Base class | Concrete driver | Path |
+|----------|------------|-----------------|------|
+| `laptop` | `LaptopDriver` | `X201LaptopDriver` (Lenovo ThinkPad X201) | `../hardware/laptop/x201/driver.py` (+ `ops.sh`) |
+| `router` | `RouterDriver` | `Ar750RouterDriver` (GL.iNet GL-AR750) | `../hardware/router/ar750/driver.py` (+ `ops.sh`) |
+| `wap` | `WapDriver` | `Wa1201WapDriver` (TP-Link TL-WA1201) | `../hardware/wap/wa1201/driver.py` (+ `wa1201_api.py`) |
+| `switch` | `SwitchDriver` | `Gs305v3SwitchDriver` (Netgear GS305v3) | `../hardware/switch/gs305v3/driver.py` |
+
+To add support for new hardware, create `hardware/<category>/<driver_id>/driver.py` subclassing `LaptopDriver`, `RouterDriver`, `WapDriver`, or `SwitchDriver`. Driver methods can be written in pure Python or invoke a co-located shell script via `self.run_bash_helper("ops.sh", [...])` for SSH/OpenWrt/OS commands.
 
 Full documentation: **https://gtsop.github.io/event-translation-kit/**
 
@@ -19,24 +23,23 @@ Full documentation: **https://gtsop.github.io/event-translation-kit/**
 
 | Script | Usage | Purpose |
 |--------|-------|---------|
-| `kit.sh` | `sudo ./kit.sh` | Interactive TUI dashboard: checks live state of laptop, router, WAP, and switch, and prompts to fix anything out of spec |
-| `kit.sh` | `sudo ./kit.sh --check` | Non-interactive color status report (exits `0` if all roles ready, `1` if any role needs fix) |
-| `kit.sh` | `sudo ./kit.sh --json` | Machine-readable JSON status output |
+| `kit.py` | `sudo ./kit.py` | Interactive TUI dashboard: checks live state of laptop, router, WAP, and switch, and prompts to fix anything out of spec |
+| `kit.py` | `sudo ./kit.py --check` | Non-interactive color status report (exits `0` if all roles ready, `1` if any role needs fix) |
+| `kit.py` | `sudo ./kit.py --json` | Machine-readable JSON status output |
 
-## Underlying stage & helper scripts (invoked by `kit.sh`)
+## Underlying stage & helper scripts (invoked by `kit.py`)
 
 | Script | Usage | Purpose |
 |--------|-------|---------|
-| `install.sh` | `sudo ./install.sh [--reselect]` | Install Docker, XFCE auto-login, `/opt/hallspeak`, pull images, and run laptop driver install hook |
-| `harden.sh` | `sudo ./harden.sh [--reselect]` | Converge field-kit config (`10.10.10.10`, Caddy, UFW, power, shortcuts, laptop driver harden hook) |
-| `configure-router.sh` | `sudo ./configure-router.sh [--reset] [--skip-update]` | Configure the selected router headlessly via `hardware/router/<id>` |
-| `configure-wap.sh` | `sudo ./configure-wap.sh [--reset] [--skip-update]` | Configure the selected WAP headlessly via `hardware/wap/<id>` |
-| `configure-switch.sh` | `./configure-switch.sh [--interactive]` | Print port/power labeling and record label verification for `hardware/switch/<id>` |
-| `setup-lan-ip.sh` | `sudo ./setup-lan-ip.sh router\|wap\|reset` | Add/remove temporary Ethernet IPs for factory router or WAP subnets |
-| `enable-wifi-debug.sh` | `sudo ./enable-wifi-debug.sh [on\|--off\|status]` | Toggle laptop Wi‑Fi on for debugging or off for event lockdown |
-| `debug-crash.sh` | `sudo ./debug-crash.sh [--setup-only]` | Enable persistent journald & dump crash/panic diagnostics via laptop driver |
-| `wipe-event-data.sh` | `sudo ./wipe-event-data.sh` | Wipe Hallspeak SQLite DB and admin credentials (keeps Docker images) |
-| `open-admin.sh` | *(Desktop launcher)* | Open `https://10.10.10.10/admin` in Firefox |
-| `guest-qr.sh` | *(Desktop launcher)* | Generate `http://10.10.10.10/events/<PIN>` guest QR PNG |
-| `start-hallspeak.sh` | *(systemd unit)* | Boot entrypoint for `hallspeak.service` |
-| `detect-public-address.sh` | *(internal)* | Dynamic IPv4 helper prior to `harden.sh` |
+| `install.py` | `sudo ./install.py [--reselect]` | Install Docker, XFCE auto-login, `/opt/hallspeak`, pull images, and run `LaptopDriver.install_hook()` |
+| `harden.py` | `sudo ./harden.py [--reselect]` | Converge field-kit config (`10.10.10.10`, Caddy, UFW, power, shortcuts, `LaptopDriver.harden_hook()`) |
+| `configure-router.py` | `sudo ./configure-router.py [--reset] [--skip-update]` | Configure the selected router headlessly via `RouterDriver.configure()` |
+| `configure-wap.py` | `sudo ./configure-wap.py [--reset] [--skip-update]` | Configure the selected WAP headlessly via `WapDriver.configure()` |
+| `configure-switch.py` | `./configure-switch.py [--interactive]` | Print port/power labeling and record label verification via `SwitchDriver.configure()` |
+| `setup-lan-ip.py` | `sudo ./setup-lan-ip.py router\|wap\|reset` | Add/remove temporary Ethernet IPs for factory router or WAP subnets |
+| `enable-wifi-debug.py` | `sudo ./enable-wifi-debug.py [on\|--off\|status]` | Toggle laptop Wi-Fi on for debugging or off for event lockdown |
+| `debug-crash.py` | `sudo ./debug-crash.py [--setup-only]` | Enable persistent journald & dump crash/panic diagnostics via `LaptopDriver.collect_diagnostics()` |
+| `wipe-event-data.py` | `sudo ./wipe-event-data.py` | Wipe Hallspeak SQLite DB and admin credentials (keeps Docker images) |
+| `open-admin.py` | *(Desktop launcher)* | Open `https://10.10.10.10/admin` in Firefox |
+| `guest-qr.py` | *(Desktop launcher)* | Generate `http://10.10.10.10/events/<PIN>` guest QR PNG |
+| `start-hallspeak.py` | *(systemd unit)* | Boot entrypoint for `hallspeak.service` |

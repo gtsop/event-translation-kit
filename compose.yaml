@@ -1,4 +1,4 @@
-# Hallspeak — one container behind a reverse proxy you supply.
+# Hallspeak: one container behind a reverse proxy you supply.
 #
 # Copy .env.example to .env and fill it in; every setting lives there, including the
 # version this runs and where your data is kept. This file needs no edits unless you

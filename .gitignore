@@ -1,8 +1,11 @@
 data/
 .env
-node_modules/
-docs/.vitepress/dist/
-docs/.vitepress/cache/
-docs/.vitepress/.temp/
+site/
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
 __pycache__/
-*.pyc
+*.py[cod]

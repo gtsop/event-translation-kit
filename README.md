@@ -4,22 +4,31 @@ Offline Hallspeak field kit built from four roles: **laptop**, **router**, **WAP
 
 ## Supported hardware
 
-| Role | Supported model | Driver |
-|------|-----------------|--------|
-| **Laptop** | Lenovo ThinkPad X201 | `hardware/laptop/x201` |
-| **Router** | GL.iNet GL-AR750 | `hardware/router/ar750` |
-| **WAP** | TP-Link TL-WA1201 | `hardware/wap/wa1201` |
-| **Switch** | Netgear GS305v3 | `hardware/switch/gs305v3` |
+| Role | Supported model | Driver class |
+|------|-----------------|--------------|
+| **Laptop** | Lenovo ThinkPad X201 | `hardware.laptop.x201` (`X201LaptopDriver`) |
+| **Router** | GL.iNet GL-AR750 | `hardware.router.ar750` (`Ar750RouterDriver`) |
+| **WAP** | TP-Link TL-WA1201 | `hardware.wap.wa1201` (`Wa1201WapDriver`) |
+| **Switch** | Netgear GS305v3 | `hardware.switch.gs305v3` (`Gs305v3SwitchDriver`) |
 
-**Docs:** https://gtsop.github.io/event-translation-kit/
+## Architecture
+
+- **`hallspeak_kit/`**: Python 3 core package (zero external runtime pip dependencies; runs out of the box on Xubuntu 24.04 LTS system `python3`) providing the curses setup/status TUI, live compliance checks, laptop provisioning/hardening, and runtime helpers.
+- **`hardware/`**: Object-oriented hardware abstraction (`LaptopDriver`, `RouterDriver`, `WapDriver`, `SwitchDriver` in `hardware/base.py`) with automatic driver discovery (`hardware/registry.py`). Adding new hardware only requires implementing the matching subclass at `hardware/<category>/<id>/driver.py` (with optional co-located `ops.sh` helpers for low-level SSH/UCI/OS work).
+- **`scripts/`**: Executable Python 3 CLI entrypoints (`kit.py`, `install.py`, `harden.py`, `configure-router.py`, `configure-wap.py`, `configure-switch.py`, etc.) and systemd/Caddy/Compose templates in `scripts/config/`.
+
+## Documentation & tests (Python 3)
+
+**Published docs:** https://gtsop.github.io/event-translation-kit/
 
 ```sh
-npm install
-npm run docs:dev    # local preview
-npm run docs:build  # static site -> docs/.vitepress/dist
+python3 -m pip install -e ".[dev]"
+mkdocs serve            # local live preview
+mkdocs build --strict   # static site -> site/
+pytest                  # run unit & mock hardware tests
 ```
 
-GitHub Actions deploys `docs/` to GitHub Pages on push to `master`/`main`.
+GitHub Actions deploys `docs/` to GitHub Pages via MkDocs on push to `master`/`main`.
 
 ---
 

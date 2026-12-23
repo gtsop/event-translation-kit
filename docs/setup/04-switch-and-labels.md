@@ -4,7 +4,7 @@
 
 - **Netgear GS305v3** (`hardware/switch/gs305v3`)
 
-An unmanaged Gigabit switch requires no software configuration. Select **Switch** in `sudo ./kit.sh` and press `f` (or run `./configure-switch.sh`) to display the port map and mark physical labeling complete.
+An unmanaged Gigabit switch requires no software configuration. Select **Switch** in `sudo ./kit.py` and press `f` (or run `./configure-switch.py`) to display the port map and mark physical labeling complete.
 
 ## 1. Switch and device labels
 

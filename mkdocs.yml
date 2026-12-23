@@ -1,0 +1,35 @@
+site_name: Hallspeak Field Kit
+site_description: "Plug-and-play offline translation kit: laptop, router, WAP, and switch"
+site_url: https://gtsop.github.io/event-translation-kit/
+repo_url: https://github.com/gtsop/event-translation-kit
+repo_name: gtsop/event-translation-kit
+edit_uri: edit/master/docs/
+docs_dir: docs
+site_dir: site
+use_directory_urls: true
+
+theme:
+  name: readthedocs
+  highlightjs: true
+  navigation_depth: 3
+
+nav:
+  - Overview:
+      - Home: index.md
+  - One-time setup:
+      - Overview: setup/index.md
+      - "1. Laptop": setup/01-laptop.md
+      - "2. Router": setup/02-router.md
+      - "3. WAP": setup/03-wap.md
+      - "4. Switch & labels": setup/04-switch-and-labels.md
+      - "5. Bench test & expansion": setup/05-bench-test-and-expansion.md
+  - Event operation:
+      - Operator guide: operation/index.md
+      - "Quick card (print)": operation/quick-card.md
+
+markdown_extensions:
+  - tables
+  - fenced_code
+  - admonition
+  - toc:
+      permalink: true

@@ -2,7 +2,7 @@
 Type=Application
 Name=Hallspeak Admin (autostart)
 Comment=Wait for the local server, then open the admin UI
-Exec=/opt/hallspeak/scripts/open-admin.sh --wait
+Exec=/opt/hallspeak/scripts/open-admin.py --wait
 Icon=web-browser
 Terminal=false
 X-GNOME-Autostart-enabled=true

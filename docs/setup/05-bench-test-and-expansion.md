@@ -18,7 +18,7 @@ Assemble the kit on the bench, create the Hallspeak admin account (so operators 
    - **Port 2 (`2: LAPTOP`)** ↔ Laptop Ethernet port
    - **Port 3 (`3: WAP`)** ↔ WAP Ethernet port
 2. Plug the **USB headset** into the laptop.
-3. Switch on the power strip, boot the laptop, and run `sudo /opt/hallspeak/scripts/kit.sh` to verify all four hardware roles show `[READY]` (and press `[w]` inside `kit.sh` to lock down laptop Wi‑Fi once setup downloads are finished).
+3. Switch on the power strip, boot the laptop, and run `sudo /opt/hallspeak/scripts/kit.py` to verify all four hardware roles show `[READY]` (and press `[w]` inside `kit.py` to lock down laptop Wi‑Fi once setup downloads are finished).
 
 ## 2. Create the admin account
 
@@ -33,7 +33,7 @@ Testing with cellular data active reproduces how guest phones route traffic on a
 
 1. Join **`Hallspeak-Audio`** on a smartphone. When iOS/Android warns *"No internet connection, Keep Wi‑Fi?"*, choose **Keep / Always Connect**.
 2. Scan `Guest-QR-<PIN>.png` (`http://10.10.10.10/events/<PIN>`) and confirm the page loads without TLS warnings.
-   - *If the page times out with **AP Isolation** enabled on your WAP firmware, run `sudo /opt/hallspeak/scripts/configure-wap.sh --skip-update --no-isolation` from the laptop and retest.*
+   - *If the page times out with **AP Isolation** enabled on your WAP firmware, run `sudo /opt/hallspeak/scripts/configure-wap.py --skip-update --no-isolation` from the laptop and retest.*
 3. On the laptop, open **Speaker Studio** for `English`, select the **USB headset**, and click **Go live**.
 4. Tap **Play** on the phone and verify clean audio and `1` active listener in the studio for 30 seconds.
 5. Close the laptop lid for 10 seconds while speaking and confirm audio continues uninterrupted.
@@ -41,7 +41,7 @@ Testing with cellular data active reproduces how guest phones route traffic on a
 
 ## 4. Print for the kit case
 
-- **[Quick card](/operation/quick-card)**: operator checklist with Wi‑Fi password and Hallspeak login filled in.
+- **[Quick card](../operation/quick-card.md)**: operator checklist with Wi‑Fi password and Hallspeak login filled in.
 - **Audience Wi‑Fi signs**: `Hallspeak-Audio` SSID + password (or Wi‑Fi join QR) and a note: *"If prompted 'No internet, keep Wi‑Fi connection?', tap Keep."*
 
 ---
@@ -54,8 +54,8 @@ One WAP comfortably serves ~50–60 listeners. A single laptop CPU core handles 
    ```sh
    cd /opt/hallspeak/scripts
    # Plug WAP 1 into the laptop (or keep it on Switch Port 3) to lower TX power to middle:
-   sudo ./configure-wap.sh --skip-update --txpower middle
+   sudo ./configure-wap.py --skip-update --txpower middle
    # Plug factory-fresh WAP 2 directly into the laptop to provision it at 10.10.10.3 on channel 44:
-   sudo ./configure-wap.sh --ip 10.10.10.3 --channel 44 --txpower middle
+   sudo ./configure-wap.py --ip 10.10.10.3 --channel 44 --txpower middle
    ```
 2. Keep `MEDIA_MAX_WORKERS=1` on a single-event kit (one Event uses a single mediasoup worker regardless of listener count; only raise to `2` if running two simultaneous Events in separate rooms).

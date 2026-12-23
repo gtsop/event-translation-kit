@@ -1,4 +1,4 @@
-# Base HTTPS/HTTP front for Hallspeak (replaced by Caddyfile.kit when harden.sh runs).
+# Base HTTPS/HTTP front for Hallspeak (replaced by Caddyfile.kit when harden.py runs).
 
 {
 	auto_https disable_redirects

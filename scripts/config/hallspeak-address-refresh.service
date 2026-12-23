@@ -5,4 +5,4 @@ Requires=docker.service
 
 [Service]
 Type=oneshot
-ExecStart=/opt/hallspeak/scripts/start-hallspeak.sh
+ExecStart=/opt/hallspeak/scripts/start-hallspeak.py

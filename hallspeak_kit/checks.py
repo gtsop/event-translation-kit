@@ -25,6 +25,8 @@ from .common import (
     DEFAULT_HALLSPEAK_IP,
     DEFAULT_HALLSPEAK_VERSION,
     DEFAULT_RTC_PORT_START,
+    bundle_is_synced,
+    bundle_root,
     probe_local_http,
     read_env_file,
     resolve_desktop_user,
@@ -103,23 +105,43 @@ def check_laptop_role(
 
     caddyfile = app_dir / "Caddyfile"
     compose_file = app_dir / "compose.yaml"
+    conf_src = bundle_root() / "scripts" / "config"
+    expected_caddy = (conf_src / "Caddyfile.kit").read_text(encoding="utf-8").replace("10.10.10.10", hallspeak_ip)
+    expected_compose = (conf_src / "compose.yaml").read_text(encoding="utf-8")
     caddy_txt = ""
     if (app_dir / ".env").is_file() and caddyfile.is_file() and compose_file.is_file():
         caddy_txt = caddyfile.read_text(encoding="utf-8", errors="replace")
-        if (
+        compose_txt = compose_file.read_text(encoding="utf-8", errors="replace")
+        bundle_synced = not (app_dir / "scripts").is_dir() or bundle_is_synced(app_dir)
+        config_matches = (
             env_map.get("HALLSPEAK_STATIC_CONFIG") == "1"
             and env_map.get("PUBLIC_ADDRESS") == hallspeak_ip
             and env_map.get("HOST") == "127.0.0.1"
             and env_map.get("MEDIA_RTC_PORT_BASE") == rtc_start
-            and f"https://{hallspeak_ip}" in caddy_txt
-            and f"default_sni {hallspeak_ip}" in caddy_txt
-        ):
+            and caddy_txt == expected_caddy
+            and compose_txt == expected_compose
+        )
+        if config_matches and bundle_synced:
             results.append(
-                CheckItem("OK", "Hallspeak config", f"Pinned to {hallspeak_ip} (loopback backend + Caddy :80/:443)")
+                CheckItem("OK", "Hallspeak config", f"Pinned to {hallspeak_ip} (synced with repo + Caddy :80/:443)")
+            )
+        elif not config_matches:
+            results.append(
+                CheckItem(
+                    "FAIL",
+                    "Hallspeak config",
+                    f"/opt/hallspeak/.env, Caddyfile, or compose.yaml out of sync for {hallspeak_ip}",
+                    True,
+                )
             )
         else:
             results.append(
-                CheckItem("FAIL", "Hallspeak config", f"/opt/hallspeak/.env or Caddyfile not hardened for {hallspeak_ip}", True)
+                CheckItem(
+                    "FAIL",
+                    "Hallspeak config",
+                    "/opt/hallspeak bundle behind current git checkout (auto-fix syncs files)",
+                    True,
+                )
             )
     else:
         results.append(CheckItem("FAIL", "Hallspeak config", "/opt/hallspeak stack files missing", True))

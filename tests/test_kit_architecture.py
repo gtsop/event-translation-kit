@@ -12,6 +12,7 @@ import pytest
 
 from hallspeak_kit.checks import _summarize_role, collect_all_checks, format_checks_report
 from hallspeak_kit.common import (
+    bundle_is_synced,
     bundle_root,
     get_env_kv,
     read_env_file,
@@ -160,12 +161,19 @@ def test_env_kv_and_sync_app_bundle_idempotent(tmp_path: Path) -> None:
     (fake_opt / "desktop" / "stale.desktop").write_text("stale", encoding="utf-8")
 
     sync_app_bundle(fake_opt, bundle_root())
+    assert bundle_is_synced(fake_opt, bundle_root()) is True
     assert not (fake_opt / "scripts" / "obsolete-legacy.sh").exists()
     assert not (fake_opt / "desktop" / "stale.desktop").exists()
     assert (fake_opt / "hallspeak_kit" / "checks.py").is_file()
     assert (fake_opt / "hardware" / "base.py").is_file()
     assert os.access(fake_opt / "scripts" / "kit.py", os.X_OK)
     assert os.access(fake_opt / "hardware" / "router" / "ar750" / "ops.sh", os.X_OK)
+
+    # Simulate git pull modifying a file in the repo vs installed /opt/hallspeak
+    (fake_opt / "scripts" / "config" / "Caddyfile.kit").write_text("outdated\n", encoding="utf-8")
+    assert bundle_is_synced(fake_opt, bundle_root()) is False
+    sync_app_bundle(fake_opt, bundle_root())
+    assert bundle_is_synced(fake_opt, bundle_root()) is True
 
     # Self-sync (running directly from /opt/hallspeak) must succeed without deleting itself
     sync_app_bundle(fake_opt, fake_opt)

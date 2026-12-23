@@ -263,6 +263,34 @@ def _copy_tree_clean(src: Path, dst: Path) -> None:
     shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"))
 
 
+def _tree_digests(base: Path) -> Dict[str, bytes]:
+    digests: Dict[str, bytes] = {}
+    if not base.is_dir():
+        return digests
+    for root, dirs, files in os.walk(base):
+        dirs[:] = [d for d in dirs if d != "__pycache__"]
+        root_p = Path(root)
+        for fname in files:
+            if fname.endswith((".pyc", ".pyo")):
+                continue
+            fpath = root_p / fname
+            rel = str(fpath.relative_to(base))
+            digests[rel] = hashlib.sha256(fpath.read_bytes()).digest()
+    return digests
+
+
+def bundle_is_synced(app_dir: Path, src_root: Optional[Path] = None) -> bool:
+    root = (src_root or bundle_root()).resolve()
+    if not app_dir.is_dir():
+        return False
+    if app_dir.resolve() == root:
+        return True
+    for subdir in ("hallspeak_kit", "hardware", "scripts"):
+        if _tree_digests(root / subdir) != _tree_digests(app_dir / subdir):
+            return False
+    return True
+
+
 def sync_app_bundle(app_dir: Path, src_root: Optional[Path] = None) -> None:
     root = (src_root or bundle_root()).resolve()
     app_resolved = app_dir.resolve() if app_dir.exists() else app_dir
@@ -355,6 +383,7 @@ __all__ = [
     "DEFAULT_WAP_IP",
     "DesktopUser",
     "add_hardware_override_args",
+    "bundle_is_synced",
     "bundle_root",
     "chown_recursive",
     "dpkg_installed",

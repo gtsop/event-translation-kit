@@ -12,9 +12,10 @@ from pathlib import Path
 from typing import Optional
 
 from hardware.base import (
+    cleanup_target_routes,
     detect_ethernet_device,
+    ensure_target_route,
     list_ipv4_cidrs,
-    strip_non_kit_ips,
 )
 from hardware.registry import HardwareRegistry
 
@@ -107,7 +108,7 @@ def run_setup_lan_ip(cmd: str, extra_arg: Optional[str] = None, prog_name: str =
         target_ip = drv_w.factory_ip
         note = f"Plug Ethernet into {drv_w.driver_name}, then open: http://{target_ip}"
     elif cmd in ("reset", "clear"):
-        strip_non_kit_ips(eth_dev, hallspeak_ip)
+        cleanup_target_routes(eth_dev, hallspeak_ip)
         if shutil.which("nmcli"):
             subprocess.run(
                 ["nmcli", "connection", "up", "hallspeak-lan"],
@@ -148,7 +149,12 @@ def run_setup_lan_ip(cmd: str, extra_arg: Optional[str] = None, prog_name: str =
         return 1
 
     subprocess.run(["ip", "link", "set", eth_dev, "up"], check=True)
-    subprocess.run(["ip", "addr", "replace", add_cidr, "dev", eth_dev], check=True)
+    if "/" in cmd:
+        subprocess.run(["ip", "addr", "replace", add_cidr, "dev", eth_dev], check=True)
+    elif target_ip:
+        ensure_target_route(eth_dev, target_ip)
+    else:
+        subprocess.run(["ip", "addr", "replace", add_cidr, "dev", eth_dev], check=True)
 
     print(f"==> Active IPv4 addresses on {eth_dev}:")
     for cidr in list_ipv4_cidrs(eth_dev):

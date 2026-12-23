@@ -10,15 +10,19 @@ import contextlib
 import getpass
 import http.client
 import inspect
+import ipaddress
 import os
 import re
+import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import time
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -31,6 +35,7 @@ from typing import (
     Mapping,
     Optional,
     Sequence,
+    Set,
     Tuple,
 )
 
@@ -299,6 +304,25 @@ def list_ipv4_cidrs(eth_dev: str) -> List[str]:
     return cidrs
 
 
+def list_all_interface_ipv4() -> List[Tuple[str, str]]:
+    """Return ``(iface, cidr)`` for all global/host IPv4 addresses on the system."""
+    proc = subprocess.run(
+        ["ip", "-4", "-o", "addr", "show"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    entries: List[Tuple[str, str]] = []
+    for line in proc.stdout.splitlines():
+        tokens = line.split()
+        if len(tokens) >= 4 and "inet" in tokens:
+            iface = tokens[1].split("@", 1)[0]
+            idx = tokens.index("inet")
+            if idx + 1 < len(tokens):
+                entries.append((iface, tokens[idx + 1]))
+    return entries
+
+
 def ping_host(eth_dev: str, host: str, *, count: int = 1, timeout: int = 1) -> bool:
     proc = subprocess.run(
         ["ping", "-I", eth_dev, "-c", str(count), "-W", str(timeout), host],
@@ -310,8 +334,6 @@ def ping_host(eth_dev: str, host: str, *, count: int = 1, timeout: int = 1) -> b
 
 
 def wait_for_ping(eth_dev: str, host: str, *, attempts: int, interval: float = 1.0) -> bool:
-    import time
-
     for idx in range(attempts):
         if ping_host(eth_dev, host, count=1, timeout=1):
             return True
@@ -320,28 +342,296 @@ def wait_for_ping(eth_dev: str, host: str, *, attempts: int, interval: float = 1
     return False
 
 
-@contextlib.contextmanager
-def temporary_subnet(eth_dev: str, setup_cidr: str) -> Iterator[bool]:
-    """Bind ``setup_cidr`` temporarily if its /24 is not already on ``eth_dev``."""
-    install_signal_handlers()
-    ip_only = setup_cidr.split("/", 1)[0]
-    prefix_three = ".".join(ip_only.split(".")[:3]) + "."
-    already_present = any(c.startswith(prefix_three) for c in list_ipv4_cidrs(eth_dev))
-    added = False
-    if not already_present and os.geteuid() == 0:
+def ensure_target_route(
+    eth_dev: str,
+    target_ip: str,
+    *,
+    preferred_host: int = 100,
+) -> Optional[str]:
+    """Ensure ``eth_dev`` can reach ``target_ip`` on L2 without breaking Wi-Fi subnets.
+
+    If another interface (such as home Wi-Fi) already owns the same ``/24``, binds a
+    non-conflicting ``/32`` address on ``eth_dev`` plus an explicit ``/32`` host route
+    for ``target_ip`` so Wi-Fi routing stays intact.
+    """
+    if os.geteuid() != 0:
+        return None
+    addr_obj = ipaddress.IPv4Address(target_ip)
+    octets = str(addr_obj).split(".")
+    prefix = ".".join(octets[:3]) + "."
+    target_last = int(octets[3])
+
+    all_ifaces = list_all_interface_ipv4()
+    eth_cidrs = [cidr for iface, cidr in all_ifaces if iface == eth_dev]
+    for cidr in eth_cidrs:
+        ip_part, _, mask_part = cidr.partition("/")
+        if ip_part.startswith(prefix) and mask_part != "32":
+            return cidr
+
+    used_ips = {cidr.split("/", 1)[0] for _, cidr in all_ifaces}
+    other_subnet_conflict = any(
+        iface != eth_dev and cidr.startswith(prefix) and iface != "lo"
+        for iface, cidr in all_ifaces
+    )
+
+    existing_32 = next(
+        (cidr.split("/", 1)[0] for cidr in eth_cidrs if cidr.startswith(prefix) and cidr.endswith("/32")),
+        None,
+    )
+    chosen_ip = existing_32
+    if not chosen_ip:
+        for host_num in (preferred_host, 249, 248, 247, 246, 222):
+            if host_num == target_last:
+                continue
+            cand = f"{prefix}{host_num}"
+            if cand not in used_ips and cand != target_ip:
+                chosen_ip = cand
+                break
+    if not chosen_ip:
+        return None
+
+    if other_subnet_conflict:
+        cidr_to_bind = f"{chosen_ip}/32"
         subprocess.run(
-            ["ip", "addr", "replace", setup_cidr, "dev", eth_dev],
+            ["ip", "addr", "replace", cidr_to_bind, "dev", eth_dev],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,
         )
-        added = True
-    try:
-        yield added
-    finally:
-        if added:
+        subprocess.run(
+            ["ip", "route", "replace", f"{target_ip}/32", "dev", eth_dev, "src", chosen_ip],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        return cidr_to_bind
+
+    cidr_to_bind = f"{chosen_ip}/24"
+    subprocess.run(
+        ["ip", "addr", "replace", cidr_to_bind, "dev", eth_dev],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    return cidr_to_bind
+
+
+def cleanup_target_routes(eth_dev: str, hallspeak_ip: str = "10.10.10.10") -> None:
+    """Remove temporary ``/32`` host routes and non-kit setup IPs from ``eth_dev``."""
+    if os.geteuid() != 0:
+        return
+    proc = subprocess.run(
+        ["ip", "-4", "route", "show", "dev", eth_dev],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    kit_prefix = ".".join(hallspeak_ip.split(".")[:3]) + "."
+    for line in proc.stdout.splitlines():
+        tokens = line.split()
+        if not tokens:
+            continue
+        dst = tokens[0]
+        if "/" not in dst and re.match(r"^\d+\.\d+\.\d+\.\d+$", dst) and not dst.startswith(kit_prefix):
             subprocess.run(
-                ["ip", "addr", "del", setup_cidr, "dev", eth_dev],
+                ["ip", "route", "del", f"{dst}/32", "dev", eth_dev],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+    strip_non_kit_ips(eth_dev, hallspeak_ip)
+
+
+@contextlib.contextmanager
+def nm_unmanaged_guard(eth_dev: str, hallspeak_ip: str = "10.10.10.10") -> Iterator[None]:
+    """Temporarily pause NetworkManager control of ``eth_dev`` during link-bouncing setup.
+
+    Prevents NetworkManager from flushing temporary setup IPs when the peer device
+    reboots or when auto-DHCP times out, then restores management deterministically.
+    """
+    install_signal_handlers()
+    was_managed = False
+    if os.geteuid() == 0 and shutil.which("nmcli"):
+        proc = subprocess.run(
+            ["nmcli", "-t", "-f", "DEVICE,STATE", "device", "status"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        for line in proc.stdout.splitlines():
+            dev, _, state = line.partition(":")
+            if dev.strip() == eth_dev and state.strip() not in ("", "unmanaged", "unavailable"):
+                was_managed = True
+                break
+            if dev.strip() == eth_dev and state.strip() == "unavailable":
+                was_managed = True
+                break
+        if was_managed:
+            subprocess.run(
+                ["nmcli", "device", "set", eth_dev, "managed", "no"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            subprocess.run(["ip", "link", "set", eth_dev, "up"], check=False)
+    try:
+        yield
+    finally:
+        if was_managed and os.geteuid() == 0 and shutil.which("nmcli"):
+            cleanup_target_routes(eth_dev, hallspeak_ip)
+            subprocess.run(
+                ["nmcli", "device", "set", eth_dev, "managed", "yes"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            subprocess.run(
+                ["nmcli", "connection", "up", "hallspeak-lan"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            ensure_kit_ip(eth_dev, hallspeak_ip)
+
+
+@dataclass
+class WireObservation:
+    """Passive Layer-2 observation captured directly from ``eth_dev``."""
+
+    peer_macs: Set[str] = field(default_factory=set)
+    dhcp_discover_macs: Set[str] = field(default_factory=set)
+    observed_ips: Dict[str, str] = field(default_factory=dict)
+    arp_probe_ips: Dict[str, str] = field(default_factory=dict)
+
+
+def _valid_peer_ipv4(ip_str: str, ignore: Set[str]) -> bool:
+    if ip_str in ignore or ip_str in ("0.0.0.0", "255.255.255.255"):
+        return False
+    try:
+        addr = ipaddress.IPv4Address(ip_str)
+    except ValueError:
+        return False
+    return not (addr.is_multicast or addr.is_loopback or addr.is_unspecified)
+
+
+def sniff_wire_activity(
+    eth_dev: str,
+    *,
+    duration: float = 3.0,
+    ignore_ips: Sequence[str] = (),
+) -> WireObservation:
+    """Passively inspect Ethernet ARP, DHCP, and IPv4 packets on ``eth_dev``."""
+    obs = WireObservation()
+    if os.geteuid() != 0 or duration <= 0 or not hasattr(socket, "AF_PACKET"):
+        return obs
+
+    own_mac = read_sysfs_net(eth_dev, "address", "").lower()
+    local_ips = {cidr.split("/", 1)[0] for _, cidr in list_all_interface_ipv4()}
+    ignored = local_ips | set(ignore_ips)
+
+    raw_sock: Optional[socket.socket] = None
+    try:
+        raw_sock = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0003))
+        raw_sock.bind((eth_dev, 0))
+        raw_sock.settimeout(0.25)
+        deadline = time.monotonic() + duration
+        while time.monotonic() < deadline:
+            try:
+                frame = raw_sock.recv(2048)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if len(frame) < 14:
+                continue
+            src_mac = ":".join(f"{b:02x}" for b in frame[6:12])
+            if not src_mac or src_mac == own_mac or src_mac == "ff:ff:ff:ff:ff:ff":
+                continue
+            eth_type = struct.unpack("!H", frame[12:14])[0]
+            payload = frame[14:]
+            if eth_type == 0x8100 and len(payload) >= 4:
+                eth_type = struct.unpack("!H", payload[2:4])[0]
+                payload = payload[4:]
+
+            obs.peer_macs.add(src_mac)
+
+            if eth_type == 0x0806 and len(payload) >= 28:
+                htype, ptype, hlen, plen = struct.unpack("!HHBB", payload[:6])
+                if htype == 1 and ptype == 0x0800 and hlen == 6 and plen == 4:
+                    spa = socket.inet_ntoa(payload[14:18])
+                    tpa = socket.inet_ntoa(payload[24:28])
+                    if _valid_peer_ipv4(spa, ignored):
+                        obs.observed_ips[spa] = src_mac
+                    elif spa == "0.0.0.0" and _valid_peer_ipv4(tpa, ignored):
+                        obs.arp_probe_ips[tpa] = src_mac
+            elif eth_type == 0x0800 and len(payload) >= 20:
+                ihl = (payload[0] & 0x0F) * 4
+                if ihl < 20 or len(payload) < ihl:
+                    continue
+                proto = payload[9]
+                src_ip = socket.inet_ntoa(payload[12:16])
+                if _valid_peer_ipv4(src_ip, ignored):
+                    obs.observed_ips[src_ip] = src_mac
+                if proto == 17 and len(payload) >= ihl + 8:
+                    sport, dport = struct.unpack("!HH", payload[ihl : ihl + 4])
+                    if sport == 68 and dport == 67:
+                        obs.dhcp_discover_macs.add(src_mac)
+    except OSError:
+        return obs
+    finally:
+        if raw_sock is not None:
+            raw_sock.close()
+    return obs
+
+
+@contextlib.contextmanager
+def temporary_subnet(
+    eth_dev: str,
+    setup_cidr: str,
+    target_ip: Optional[str] = None,
+) -> Iterator[bool]:
+    """Bind ``setup_cidr`` (or a Wi-Fi-safe ``/32`` host route) temporarily on ``eth_dev``."""
+    install_signal_handlers()
+    ip_only = setup_cidr.split("/", 1)[0]
+    prefix_three = ".".join(ip_only.split(".")[:3]) + "."
+    already_present = any(
+        c.startswith(prefix_three) and not c.endswith("/32") for c in list_ipv4_cidrs(eth_dev)
+    )
+    added_cidr = ""
+    added_host_route = ""
+    if not already_present and os.geteuid() == 0:
+        if target_ip:
+            res_cidr = ensure_target_route(eth_dev, target_ip)
+            if res_cidr:
+                added_cidr = res_cidr
+                if res_cidr.endswith("/32"):
+                    added_host_route = f"{target_ip}/32"
+        else:
+            other_conflict = any(
+                iface != eth_dev and cidr.startswith(prefix_three) and iface != "lo"
+                for iface, cidr in list_all_interface_ipv4()
+            )
+            if not other_conflict:
+                subprocess.run(
+                    ["ip", "addr", "replace", setup_cidr, "dev", eth_dev],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+                added_cidr = setup_cidr
+    try:
+        yield bool(added_cidr)
+    finally:
+        if added_host_route:
+            subprocess.run(
+                ["ip", "route", "del", added_host_route, "dev", eth_dev],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+        if added_cidr:
+            subprocess.run(
+                ["ip", "addr", "del", added_cidr, "dev", eth_dev],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 check=False,
@@ -377,8 +667,60 @@ def ensure_kit_ip(eth_dev: str, hallspeak_ip: str = "10.10.10.10") -> None:
         subprocess.run(["ip", "addr", "replace", keep_cidr, "dev", eth_dev], check=False)
 
 
-def _is_printable_ascii(text: str) -> bool:
-    return all(32 <= ord(ch) <= 126 for ch in text)
+def _is_printable_ascii(text: str, *, allow_spaces: bool = True) -> bool:
+    low = 32 if allow_spaces else 33
+    return all(low <= ord(ch) <= 126 for ch in text)
+
+
+def prompt_step(
+    instructions: str,
+    prompt: str = "--> Do this now, then press Enter to continue (or 'q' to quit): ",
+    *,
+    non_interactive_error: str = "Interactive operator step required, but stdin is not a terminal.",
+) -> str:
+    """Print clear step-by-step instructions and wait for Enter (or 'q' to abort)."""
+    if not sys.stdin.isatty():
+        raise RuntimeError(non_interactive_error)
+    if instructions:
+        print(instructions)
+    try:
+        reply = input(prompt).strip()
+    except EOFError as exc:
+        raise RuntimeError("Setup aborted (input closed).") from exc
+    if reply.lower() in ("q", "quit", "exit"):
+        raise RuntimeError("Setup cancelled by user.")
+    return reply
+
+
+def prompt_choice(
+    header: str,
+    options: Sequence[Tuple[str, str]],
+    *,
+    default_key: str = "",
+    non_interactive_error: str = "Interactive choice required, but stdin is not a terminal.",
+) -> str:
+    """Present numbered/lettered options and return the chosen key."""
+    if not sys.stdin.isatty():
+        raise RuntimeError(non_interactive_error)
+    valid = {k.lower(): k for k, _ in options}
+    print(header)
+    for key, desc in options:
+        suffix = " (default)" if key == default_key else ""
+        print(f"  [{key}] {desc}{suffix}")
+    keys_hint = "/".join(k for k, _ in options)
+    prompt = f"--> Select [{keys_hint}]" + (f" (Enter for {default_key}): " if default_key else ": ")
+    while True:
+        try:
+            raw = input(prompt).strip()
+        except EOFError as exc:
+            raise RuntimeError("Setup aborted (input closed).") from exc
+        if not raw and default_key:
+            return default_key
+        if raw.lower() in ("q", "quit", "exit") and "q" not in valid:
+            raise RuntimeError("Setup cancelled by user.")
+        if raw.lower() in valid:
+            return valid[raw.lower()]
+        print(f"Please choose one of: {keys_hint}", file=sys.stderr)
 
 
 def prompt_existing_secret(prompt: str, preset: str, env_hint: str) -> str:
@@ -404,12 +746,13 @@ def prompt_new_secret(
     min_len: int = 8,
     max_len: int = 128,
     ascii_only: bool = True,
+    allow_spaces: bool = True,
     env_hint: str = "PASSWORD",
 ) -> str:
     def _valid(candidate: str) -> bool:
         if not (min_len <= len(candidate) <= max_len):
             return False
-        if ascii_only and not _is_printable_ascii(candidate):
+        if ascii_only and not _is_printable_ascii(candidate, allow_spaces=allow_spaces):
             return False
         return True
 
@@ -424,7 +767,7 @@ def prompt_new_secret(
 
     can_keep = allow_keep and _valid(keep_value)
     bound = f"{min_len}+" if max_len >= 128 else f"{min_len}-{max_len}"
-    charset = " ASCII" if ascii_only else ""
+    charset = " ASCII (no spaces)" if (ascii_only and not allow_spaces) else (" ASCII" if ascii_only else "")
 
     while True:
         prompt = (
@@ -441,8 +784,9 @@ def prompt_new_secret(
         if not (min_len <= len(p1) <= max_len):
             print(f"Password must be {bound} characters.", file=sys.stderr)
             continue
-        if ascii_only and not _is_printable_ascii(p1):
-            print("Password must use printable ASCII characters only.", file=sys.stderr)
+        if ascii_only and not _is_printable_ascii(p1, allow_spaces=allow_spaces):
+            space_note = " (no spaces)" if not allow_spaces else ""
+            print(f"Password must use printable ASCII characters{space_note} only.", file=sys.stderr)
             continue
         try:
             p2 = getpass.getpass(f"Confirm {label}: ")

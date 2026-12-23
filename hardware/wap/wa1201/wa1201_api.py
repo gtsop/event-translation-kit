@@ -17,6 +17,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import time
 import urllib.parse
 import urllib.request
 import zipfile
@@ -375,7 +376,17 @@ class LuciWapBackend:
         )
         if not res.get("success"):
             raise WapAuthError(f"LuCI initial_login failed: {res}")
-        self.login(new_password)
+        last_err: Optional[Exception] = None
+        for attempt in range(3):
+            if attempt > 0:
+                time.sleep(1.0)
+            try:
+                self.login(new_password)
+                return
+            except WapError as exc:
+                last_err = exc
+        if last_err is not None:
+            raise last_err
 
     def login(self, password: str) -> None:
         self._negotiate_keys(password)
@@ -446,7 +457,7 @@ class LuciWapBackend:
             "lan_ip": str(lan.get("ipaddr", "")),
             "lan_mask": str(lan.get("mask_type", "")),
             "lan_gw": str(lan.get("lan_gw", "")),
-            "dhcp_enable": str(dhcps.get("enable", "")),
+            "dhcp_enable": str(dhcps.get("enable") or "off"),
             "wifi_2g_enable": str(pick(w2, "wireless_2g", "enable")),
             "wifi_5g_enable": str(pick(w5, "wireless_5g", "enable")),
             "ssid_5g": str(pick(w5, "wireless_5g", "ssid")),
@@ -462,8 +473,8 @@ class LuciWapBackend:
             "wmm_5g": str(sp5.get("wmm", "")),
             "shortgi_5g": str(sp5.get("shortgi", "")),
             "isolate_5g": str(sp5.get("isolate", "")),
-            "wps_enable": str(wps.get("wps", "")),
-            "portal_enable": str(portal.get("enable_portal", "off")),
+            "wps_enable": str(wps.get("wps") or "off"),
+            "portal_enable": str(portal.get("enable_portal") or "off"),
         }
 
     def factory_reset(self) -> None:
@@ -640,28 +651,45 @@ class LuciWapBackend:
         }
         self._write_form("admin/wireless?form=syspara_5g", sp5_out, timeout=15.0)
 
+        lan = self._read_form("admin/network?form=lan_ipv4")
+        cur_ip = str(lan.get("ipaddr", ""))
+        cur_prefix = ".".join(cur_ip.split(".")[:3]) if cur_ip.count(".") == 3 else "192.168.0"
+
         try:
             dhcps = self._read_form("admin/dhcps?form=setting")
-            if str(dhcps.get("enable", "")).lower() != "off":
-                d_out = {
-                    "enable": "off",
-                    "ipaddr_start": dhcps.get("ipaddr_start", "192.168.0.100"),
-                    "ipaddr_end": dhcps.get("ipaddr_end", "192.168.0.199"),
-                    "leasetime": dhcps.get("leasetime", "120"),
-                    "gateway": dhcps.get("gateway", ""),
-                    "domain": dhcps.get("domain", ""),
-                    "pri_dns": dhcps.get("pri_dns", ""),
-                    "snd_dns": dhcps.get("snd_dns", ""),
-                }
-                self._write_form("admin/dhcps?form=setting", d_out, timeout=12.0)
+            if str(dhcps.get("enable", "")).lower() not in ("off", ""):
+                pool_candidates: List[Tuple[str, str]] = [
+                    (f"{cur_prefix}.100", f"{cur_prefix}.199"),
+                ]
+                rep_start = str(dhcps.get("ipaddr_start", ""))
+                rep_end = str(dhcps.get("ipaddr_end", ""))
+                if rep_start and rep_end and (rep_start, rep_end) not in pool_candidates:
+                    pool_candidates.insert(0, (rep_start, rep_end))
+                for p_start, p_end in pool_candidates:
+                    try:
+                        self._write_form(
+                            "admin/dhcps?form=setting",
+                            {
+                                "enable": "off",
+                                "ipaddr_start": p_start,
+                                "ipaddr_end": p_end,
+                                "leasetime": str(dhcps.get("leasetime") or "120"),
+                                "gateway": str(dhcps.get("gateway") or ""),
+                                "domain": str(dhcps.get("domain") or ""),
+                                "pri_dns": str(dhcps.get("pri_dns") or ""),
+                                "snd_dns": str(dhcps.get("snd_dns") or ""),
+                            },
+                            timeout=12.0,
+                        )
+                        break
+                    except WapError:
+                        continue
         except WapError:
             pass
 
         if cfg.get("skip_lan"):
             return {"mode_switched": False, "ip_changed": False}
 
-        lan = self._read_form("admin/network?form=lan_ipv4")
-        cur_ip = str(lan.get("ipaddr", ""))
         want_ip = str(cfg["lan_ip"])
         want_mask = str(cfg["lan_mask"])
         want_gw = str(cfg["lan_gw"])
@@ -1155,6 +1183,44 @@ def connect_backend(host: str, port: int = 80, interface: Optional[str] = None) 
         if info:
             return backend, info
     raise WapError(f"No supported TL-WA1201 HTTP management API detected on {host}:{port}")
+
+
+def inspect_http_banner(
+    host: str,
+    port: int = 80,
+    interface: Optional[str] = None,
+    timeout: float = 1.5,
+) -> Dict[str, Any]:
+    """Inspect HTTP :80 response to distinguish TP-Link UIs from non-WAP devices."""
+    transport = HttpTransport(host=host, port=port, interface=interface)
+    try:
+        status, headers, raw = transport.request("GET", "/", timeout=timeout)
+    except WapError:
+        return {"http_open": False, "is_tplink_ui": False, "is_other_known": False, "summary": ""}
+
+    body_text = raw[:4096].decode("utf-8", errors="ignore")
+    combined = (
+        " ".join(f"{k}:{v}" for k, v in headers.items()) + " " + body_text
+    ).lower()
+    m_title = re.search(r"<title[^>]*>(.*?)</title>", body_text, re.IGNORECASE | re.DOTALL)
+    title = re.sub(r"\s+", " ", m_title.group(1)).strip() if m_title else ""
+    server = headers.get("server", "").strip()
+    summary = title or server or f"HTTP {status}"
+
+    is_other_known = any(
+        marker in combined for marker in ("gl-inet", "gl.inet", "hallspeak", "caddy")
+    )
+    is_tplink_ui = (not is_other_known) and any(
+        marker in combined
+        for marker in ("tp-link", "tplink", "wa1201", "/webpages/", "stok=", "merproxy", "pharos")
+    )
+    return {
+        "http_open": status > 0,
+        "status": status,
+        "is_tplink_ui": is_tplink_ui,
+        "is_other_known": is_other_known,
+        "summary": summary,
+    }
 
 
 def verify_wap_info(

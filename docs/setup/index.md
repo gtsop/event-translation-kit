@@ -13,7 +13,7 @@
 
 Run `sudo ./kit.sh` inside `scripts/` on the laptop to launch the interactive setup and status dashboard. It prompts for your hardware models on first run, checks the live setup state of the laptop, router, WAP, and switch, and offers to fix or provision anything out of spec automatically. You can also re-run `sudo ./kit.sh` (or `sudo ./kit.sh --check`) anytime as a compliance check before an event.
 
-Only Step 1 (and optional router firmware download in Step 2) uses internet access on the laptop; everything else runs offline.
+Only Step 1 (and optional router/WAP firmware downloads in Steps 2-3) uses internet access on the laptop; everything else runs offline.
 
 1. **[Laptop](01-laptop.md)**: Ubuntu/Xubuntu LTS, hardware profile selection, Hallspeak + Caddy stack, host lockdown
 2. **[Router](02-router.md)**: DHCP (`10.10.10.50–250`) and offline DNS (`10.10.10.1`)

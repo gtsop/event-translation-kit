@@ -177,7 +177,7 @@ def build_fix_commands(role: Dict[str, Any]) -> Tuple[str, List[List[str]]]:
     if cat == "wap":
         return (
             f"Configuring {name}: configure-wap.sh",
-            [[os.path.join(SCRIPT_DIR, "configure-wap.sh"), "--yes", "--interactive"]],
+            [[os.path.join(SCRIPT_DIR, "configure-wap.sh"), "--yes"]],
         )
     if cat == "switch":
         return (
@@ -203,6 +203,23 @@ def confirm_modal(stdscr: Any, prompt: str, default_yes: bool, has_color: bool) 
             return False
         if ch in (10, 13, curses.KEY_ENTER):
             return default_yes
+
+
+def choose_reset_target_modal(stdscr: Any, has_color: bool) -> Optional[str]:
+    max_y, max_x = stdscr.getmaxyx()
+    full = " Factory-reset which device?  [r] Router   [w] WAP   [Esc] Cancel "
+    banner_attr = (curses.color_pair(C_BANNER) | curses.A_BOLD) if has_color else curses.A_REVERSE
+    y = max(2, max_y - 3)
+    safe_addstr(stdscr, y, 0, full.ljust(max_x), banner_attr)
+    stdscr.refresh()
+    while True:
+        ch = stdscr.getch()
+        if ch in (ord("r"), ord("R")):
+            return "router"
+        if ch in (ord("w"), ord("W")):
+            return "wap"
+        if ch in (27, ord("n"), ord("N"), ord("q"), ord("Q")):
+            return None
 
 
 def hardware_selector_modal(stdscr: Any, data: Dict[str, Any], allow_cancel: bool, has_color: bool) -> bool:
@@ -357,7 +374,7 @@ def render_dashboard(
         keys1 = " [f/Enter] Fix/Setup selected   [a] Fix ALL out-of-state   [r] Re-scan   [h] Models"
         safe_addstr(stdscr, max_y - 2, 0, keys1, curses.A_BOLD)
 
-    keys2 = " [w] Toggle Laptop Wi-Fi   [x] Factory-reset Router   [o] Open /admin   [q] Quit"
+    keys2 = " [w] Toggle Laptop Wi-Fi   [x] Factory-reset Router/WAP   [o] Open /admin   [q] Quit"
     safe_addstr(stdscr, max_y - 1, 0, keys2.ljust(max_x), hdr_attr)
     stdscr.refresh()
     return detail_scroll
@@ -481,20 +498,25 @@ def main_curses(stdscr: Any) -> int:
             data = fetch_status_data()
         elif ch in (ord("x"), ord("X")):
             if not data.get("is_root"):
-                status_msg = "Re-run with sudo to factory-reset and configure the router."
+                status_msg = "Re-run with sudo to factory-reset and configure hardware."
                 continue
-            router_role = next((r for r in data["roles"] if r["category"] == "router"), None)
-            r_name = router_role["model_name"] if router_role else "router"
+            cur_cat = data["roles"][selected_idx]["category"]
+            target_cat: Optional[str] = cur_cat if cur_cat in ("router", "wap") else choose_reset_target_modal(stdscr, has_color)
+            if not target_cat:
+                continue
+            target_role = next((r for r in data["roles"] if r["category"] == target_cat), None)
+            t_name = target_role["model_name"] if target_role else target_cat.upper()
+            script_name = "configure-router.sh" if target_cat == "router" else "configure-wap.sh"
             if confirm_modal(
                 stdscr,
-                f"Factory-wipe (/overlay reset) and reconfigure {r_name}?",
+                f"Factory-wipe and reconfigure {t_name}?",
                 default_yes=False,
                 has_color=has_color,
             ):
                 run_in_terminal(
                     stdscr,
-                    f"Factory-resetting & configuring {r_name}",
-                    [[os.path.join(SCRIPT_DIR, "configure-router.sh"), "--yes", "--reset"]],
+                    f"Factory-resetting & configuring {t_name}",
+                    [[os.path.join(SCRIPT_DIR, script_name), "--yes", "--reset"]],
                 )
                 draw_Scanning_screen(stdscr, "Refreshing status...", has_color)
                 data = fetch_status_data()

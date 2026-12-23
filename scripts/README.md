@@ -30,7 +30,7 @@ Full documentation: **https://gtsop.github.io/event-translation-kit/**
 | `install.sh` | `sudo ./install.sh [--reselect]` | Install Docker, XFCE auto-login, `/opt/hallspeak`, pull images, and run laptop driver install hook |
 | `harden.sh` | `sudo ./harden.sh [--reselect]` | Converge field-kit config (`10.10.10.10`, Caddy, UFW, power, shortcuts, laptop driver harden hook) |
 | `configure-router.sh` | `sudo ./configure-router.sh [--reset] [--skip-update]` | Configure the selected router headlessly via `hardware/router/<id>` |
-| `configure-wap.sh` | `sudo ./configure-wap.sh [--interactive\|--done]` | Prepare/clean up temporary subnet and show steps for `hardware/wap/<id>` |
+| `configure-wap.sh` | `sudo ./configure-wap.sh [--reset] [--skip-update]` | Configure the selected WAP headlessly via `hardware/wap/<id>` |
 | `configure-switch.sh` | `./configure-switch.sh [--interactive]` | Print port/power labeling and record label verification for `hardware/switch/<id>` |
 | `setup-lan-ip.sh` | `sudo ./setup-lan-ip.sh router\|wap\|reset` | Add/remove temporary Ethernet IPs for factory router or WAP subnets |
 | `enable-wifi-debug.sh` | `sudo ./enable-wifi-debug.sh [on\|--off\|status]` | Toggle laptop Wi‑Fi on for debugging or off for event lockdown |

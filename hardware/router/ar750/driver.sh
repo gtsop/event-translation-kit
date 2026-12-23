@@ -144,7 +144,7 @@ PY
     elif [[ "${carrier}" != "1" ]]; then
       printf 'WARN\tRouter reachability\tEthernet cable unplugged on %s (cannot probe %s)\t0\n' "${eth_dev}" "${router_final_ip}"
     else
-      printf 'WARN\tRouter reachability\tNo reply at %s or factory %s on %s (plug %s into laptop or switch Port 1)\t1\n' \
+      printf 'WARN\tRouter reachability\tNo reply at %s or factory %s on %s (plug %s into laptop or switch Port 1)\t0\n' \
         "${router_final_ip}" "${ROUTER_FACTORY_IP}" "${eth_dev}" "${ROUTER_LAN_PORT_LABEL:-LAN}"
     fi
   fi

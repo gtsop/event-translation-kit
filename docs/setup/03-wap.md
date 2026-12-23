@@ -4,51 +4,40 @@
 
 - **TP-Link TL-WA1201** (`hardware/wap/wa1201`)
 
-## 1. Connect to the WAP admin UI
+Select **WAP** in `sudo ./kit.sh` and press `f` (or press `x` in `kit.sh` while **WAP** is highlighted to factory-reset an already initialized unit first). You can also run `configure-wap.sh` directly from the terminal. No browser is needed.
 
-1. Power the WAP (`12V` DC barrel on the TL-WA1201) with no DHCP server attached and wait ~45 seconds for solid LEDs. (If previously configured, hold the rear **Reset** pinhole for ~8 seconds until LEDs flash.)
-2. Connect via either:
-   - **Ethernet from the laptop**: select **WAP** in `sudo ./kit.sh` and press `f` (which adds `192.168.0.100/24`, offers to open `http://192.168.0.254` in Firefox, and cleans up the temporary subnet once you press Enter after saving), or run directly:
-     ```sh
-     cd ~/event-translation-kit/scripts
-     sudo ./configure-wap.sh
-     ```
-   - **Wi‑Fi** (*TL-WA1201 alternative*): join the default SSID/password printed on the bottom label and open **`http://tplinkap.net`**.
-3. Set a WAP admin password when prompted.
+## 1. Connect the WAP to the laptop
 
-## 2. Operation mode and 5 GHz radio
+1. Power the WAP with no DHCP server attached so a factory-default unit falls back to its setup IP (`192.168.0.254` on the TL-WA1201), and wait ~45 seconds until booted.
+   - **Brand-new unit**: already factory-fresh.
+   - **Previously used unit (admin password known)**: select **WAP** and press `x` in `kit.sh` (or pass `--reset` below) to factory-wipe NVRAM programmatically.
+   - **Previously used unit (locked out / forgotten password)**: perform a physical reset while powered on.
+   - *TL-WA1201 note*: power via its **12V DC barrel** jack; for a physical reset, hold the rear **Reset** pinhole for ~8 seconds until the LEDs flash, then wait ~60 seconds.
+2. Plug an Ethernet cable directly from the laptop into the WAP's `LAN` port.
 
-1. **Operation Mode**: **Access Point**.
-2. **Wireless → Wireless Settings**:
-   - **2.4 GHz**: **Disable** (keeps clients off congested 2.4 GHz at range).
-   - **5 GHz**: **Enable**
-     - **SSID**: `Hallspeak-Audio` (or your preferred hall name)
-     - **Security**: WPA2-PSK / AES, 10–12 character password (record for the hall Wi‑Fi sign)
-     - **Mode**: `802.11a/n/ac mixed`
-     - **Channel Width**: **`40 MHz`** (better SNR than 80 MHz and leaves spectrum for a 2nd WAP; 60 streams use <4 Mbps total)
-     - **Channel**: **`36`** (or `40` / `44` / `48`; **never** Auto or DFS `52–144`, where radar detection mutes the WAP for 60 s)
-     - **Transmit Power**: **High**
-   - Save.
+## 2. Run headless WAP setup
 
-## 3. Airtime and isolation
-
-1. **Wireless → WPS**: **Disabled**.
-2. **Wireless → Captive Portal**: **Disabled** (captive-portal webviews kill audio when phone screens lock).
-3. **Wireless → Wireless Advanced** (if exposed by your firmware):
-   - **WMM**: **Enabled**
-   - **AP Isolation**: **Enabled** (blocks client-to-client Wi‑Fi traffic while allowing traffic to the wired laptop; verified in Step 5).
-
-## 4. Static IP (apply last)
-
-Under **Network / LAN**:
-
-- **Type**: **Static IP**
-- **IP Address**: `10.10.10.2`
-- **Subnet Mask**: `255.255.255.0`
-- **Default Gateway**: `10.10.10.1`
-
-Save, wait ~30 seconds, and clear the temporary setup IP on the laptop:
+With the laptop connected to home/office Wi-Fi (so the driver can check and cache official WAP firmware), either select **WAP** in `sudo ./kit.sh` and press `f`, or run directly:
 
 ```sh
-sudo ./configure-wap.sh --done
+cd ~/event-translation-kit/scripts
+sudo ./configure-wap.sh            # brand-new, physically reset, or already on 10.10.10.2
+sudo ./configure-wap.sh --reset    # factory-wipe NVRAM first if reusing an initialized unit
 ```
+
+Prompted in the terminal:
+
+1. Choose a new WAP admin password (`8-32` ASCII characters), or enter the current admin password if the unit is already initialized.
+2. Choose the hall Wi-Fi WPA2 password (`8-63` ASCII characters; record `10-12` readable characters for the printed audience Wi-Fi sign). When re-running against an already configured WAP, press Enter to keep the existing Wi-Fi password.
+
+`configure-wap.sh` is idempotent (pass `--skip-update` to skip the online firmware check, or `--fw FILE.bin` / `--fw FILE.zip` to flash a downloaded image); for `wa1201` it performs:
+
+- **Protocol auto-detection**: supports both `TL-WA1201` firmware families (`LuCI` on V1/V2 and `MERProxy/TDDP` on V3, with or without AES+RSA session encryption) while binding HTTP sockets directly to the wired Ethernet interface.
+- **Programmatic reset (`--reset`)**: wipes NVRAM back to factory defaults, waits for reboot at `192.168.0.254`, and re-initializes headlessly (skipped automatically if already factory-fresh).
+- **First-boot init**: detects uninitialized factory state and sets the initial admin password over HTTP.
+- **Firmware**: reads the unit's hardware version and region code (`EU` / `US`), downloads and caches newer matching firmware if available (skipping irreversible V3 OS-migration builds unless `--fw` is passed explicitly), validates hardware compatibility, and flashes over HTTP.
+- **Operation Mode & 5 GHz radio**: switches to **Access Point** mode, disables Smart Connect and **2.4 GHz** (keeping audience phones off congested 2.4 GHz at range), and configures **5 GHz** (`Hallspeak-Audio`, `WPA2-PSK / AES`, `802.11a/n/ac`, **`40 MHz`** width, non-DFS channel **`36`**, **High** transmit power).
+- **Airtime, isolation & DHCP**: disables **WPS**, **Captive Portal**, **Guest Wi-Fi**, and the WAP's internal **DHCP server** (preventing Smart IP DHCP races against the router at boot), and enables **WMM**, **Short GI**, and **AP Isolation**.
+- **Static LAN IP & verification**: moves the WAP to **`10.10.10.2/24`** (gateway `10.10.10.1`), removes the temporary `192.168.0.100/24` setup IP from the laptop, and logs back in at `http://10.10.10.2` to verify every setting.
+
+Unplug the Ethernet cable once the script reports verification complete at `10.10.10.2`. *(If you ever prefer manual browser setup instead, `sudo ./configure-wap.sh --browser` adds the temporary subnet and `sudo ./configure-wap.sh --done` removes it afterward.)*

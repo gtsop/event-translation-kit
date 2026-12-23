@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Prepare or finish Wireless Access Point (WAP) configuration using the selected WAP hardware driver.
+# Configure the kit's Wireless Access Point (WAP) headlessly using the selected WAP hardware driver.
 #
 # Usage:
-#   sudo ./configure-wap.sh               # add temporary WAP subnet on Ethernet, verify reachability, show steps
-#   sudo ./configure-wap.sh --done        # remove temporary subnet and verify WAP on 10.10.10.2
-#   sudo ./configure-wap.sh --wap ID      # override WAP driver
+#   sudo ./configure-wap.sh                     # init + firmware check + headless WAP config
+#   sudo ./configure-wap.sh --reset             # factory-wipe WAP first (requires current admin password if initialized)
+#   sudo ./configure-wap.sh --skip-update       # init (if needed) + WAP config only
+#   sudo ./configure-wap.sh --fw FILE.bin|.zip  # flash specific firmware image + WAP config
+#   sudo ./configure-wap.sh --ip 10.10.10.3 --channel 44 --txpower middle  # provision a 2nd expansion WAP
+#   sudo ./configure-wap.sh --wap ID            # override WAP driver
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -31,7 +34,7 @@ while (( $# > 0 )); do
       shift
       ;;
     -h|--help)
-      sed -n '2,7p' "$0" | sed 's/^# \?//'
+      sed -n '2,10p' "$0" | sed 's/^# \?//'
       echo
       echo "Supported WAP drivers:"
       list_supported_drivers wap | awk -F'\t' '{printf "  - %s (%s)\n", $1, $2}'

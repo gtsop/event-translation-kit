@@ -33,7 +33,7 @@ list_supported_drivers() {
     name="$(awk -F= '/^DRIVER_NAME=/{sub(/^[^=]*=/,""); gsub(/^["'\''[:space:]]+|["'\''[:space:]]+$/,""); print; exit}' "${conf}")"
     [[ -n "${id}" ]] || id="$(basename "${dir}")"
     [[ -n "${name}" ]] || name="${id}"
-    printf '%s\n' "${id}" "${name}"
+    printf '%s\t%s\n' "${id}" "${name}"
   done
 }
 
